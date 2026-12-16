@@ -1,0 +1,12 @@
+{
+  "name": "nettenz-plugins",
+  "owner": { "name": "netteNz" },
+  "metadata": { "description": "Claude Code plugins by netteNz" },
+  "plugins": [
+    {
+      "name": "cost-pane",
+      "source": "./plugins/cost-pane",
+      "description": "Docked pane showing live session cost, tokens, answering models, subagents and tool calls"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "cost-pane",
+  "version": "0.1.0",
+  "description": "Docked pane showing live session cost, tokens, answering models, subagents and tool calls",
+  "author": { "name": "netteNz", "url": "https://github.com/netteNz" },
+  "repository": "https://github.com/netteNz/cc-plugins",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
