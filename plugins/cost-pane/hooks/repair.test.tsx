@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { repair } from './repair'
+import { clean, repair } from './repair'
 
 const PANE = {
   plugin: 'cost-pane', component: 'Pane', requestId: 'cost-pane', surface: 'terminal',
@@ -19,6 +19,8 @@ const engine = (on: any) => {
   on('ui.close', () => ({ value: undefined }))
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: {} }))
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a1' }))
 }
 // The next write of `key` lands as `value`: how a damaged one comes to stand.
 const damage = (on: any, key: string) => {
@@ -81,3 +83,65 @@ for (const [name, value] of Object.entries(BAD))
     expect((await texts(ui)).some(t => / 2 new$/.test(t))).toBe(true)
     await ui.unmount()
   })
+
+// What the engine refuses a whole drawing over, and what turns text round.
+const UNFIT = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
+
+test('clean leaves one line of plain text', () => {
+  expect(clean('\u001b[31mred\u001b[0m \u001b]8;;http://x\u0007link\u001b]8;;\u0007')).toBe('red link')
+  expect(clean(' a\n\tb\r\u0000c\u007fd\u009fe\u202ef\u2066g ')).toBe('a b c d e f g')
+  expect(clean('sonnet[1m] 漢字 👨‍👩‍👧')).toBe('sonnet[1m] 漢字 👨‍👩‍👧')
+})
+
+test('names with control characters are cleaned and capped as they are heard', async ($, on) => {
+  engine(on)
+  let kept: any
+  on('state.set', { plugin: 'cost-pane', key: 'activity' } as any, (_: any, e: any, next: any) => {
+    kept = e.value.value
+    return next(e)
+  })
+  on('turn.step', async function* (_: any, e: any) {
+    return { turnId: e.turnId, index: 0, answer: '', toolUses: [], stopReason: 'end_turn',
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-\u202em0' } } as any
+  })
+  await boot($)
+  await $.turn.start({ text: '', turnId: 'a', agentId: 'a1' })
+  for await (const _ of $.turn.step({ turnId: 'a', index: 0, model: 'x', messageCount: 1, agentId: 'a1' })) { /* drain */ }
+  await $.agent.spawn({ tool_use_id: 'u', prompt: 'p', description: 'two\nlines\u0007' + 'z'.repeat(500), subagentType: 'Ex\u001b[31mplore', model: 'sonnet\r', parentModel: 'x' } as any)
+  await $.tool.call({ tool: 'Ba\u0000sh', tool_use_id: 't1', agentId: 'a1' } as any)
+  expect(kept.loops.a1.task).toBe('two lines ' + 'z'.repeat(190))
+  expect([kept.loops.a1.type, kept.loops.a1.asked, kept.loops.a1.model, kept.calls[0].tool]).toEqual(['Explore', 'sonnet', 'claude- m0', 'Ba sh'])
+  await $.turn.complete({ reason: 'answer', answer: '', durationMs: 1, isAborted: false, turnId: 'a', agentId: 'a1' })
+  const ui = await $.ui.mount(PANE as any)
+  const all = await texts(ui)
+  expect(all.some(t => /done Explore · asked sonnet/.test(t))).toBe(true)
+  expect(all.filter(t => UNFIT.test(t))).toEqual([])
+  await ui.unmount()
+})
+
+test('names an earlier version saved are cleaned where they are drawn', async ($, on) => {
+  engine(on)
+  const cost = damage(on, 'cost')
+  const activity = damage(on, 'activity')
+  cost.value = {
+    ...EMPTY,
+    turns: [{ usd: 1, model: 'claude-\u001bold', tokens: 2, agent: 'Ex\u0000plore' }],
+    models: { 'claude-\u0007m0': { requests: 1, tools: 0, tokens: 2 }, 'claude- m0': { requests: 1, tools: 0, tokens: 3 } },
+  }
+  await boot($)
+  activity.value = {
+    loops: { a1: { type: 'a\nb', asked: 'c\u0007d', model: 'claude-\u0007m0', task: 'e\u007ff', status: 'runs' } },
+    changes: [{ loop: 'a1', from: 'claude-\u0000x', to: 'claude-\u009fy' }],
+    calls: [{ id: 't', tool: 'Ba\u0000sh', loop: 'a1', model: 'claude-\u0007m0', status: 'done' }],
+    callCount: 1,
+    since: { at: 0, usd: 0 },
+  }
+  await $.turn.start({ text: '', turnId: 'a', agentId: 'a2' })
+  const ui = await $.ui.mount(PANE as any)
+  const all = await texts(ui)
+  // Two ids that clean to one are one model.
+  expect(all.includes(' m0 2 req 0 tools 5')).toBe(true)
+  expect(all.some(t => /done Ba sh/.test(t))).toBe(true)
+  expect(all.filter(t => UNFIT.test(t))).toEqual([])
+  await ui.unmount()
+})
