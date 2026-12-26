@@ -1,9 +1,51 @@
 {
   "name": "cost-pane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Docked pane showing live session cost, tokens, answering models, subagents and tool calls",
   "author": { "name": "netteNz", "url": "https://github.com/netteNz" },
   "repository": "https://github.com/netteNz/cc-plugins",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "placement": {
+      "type": "string",
+      "title": "Placement",
+      "description": "side: docked pane. band: one line above the prompt. off: only when you run /cost-pane",
+      "options": [
+        "side",
+        "band",
+        "off"
+      ],
+      "default": "side"
+    },
+    "contrast": {
+      "type": "string",
+      "title": "Text contrast",
+      "description": "soft: greys only. normal: theme colors. high: full-strength text",
+      "options": [
+        "soft",
+        "normal",
+        "high"
+      ],
+      "default": "high"
+    },
+    "background": {
+      "type": "string",
+      "title": "Pane background",
+      "description": "clear: no fill, the terminal's own background (and its opacity) shows through. theme: Claude Code's pane color. solid: a painted block",
+      "options": [
+        "clear",
+        "theme",
+        "solid"
+      ],
+      "default": "clear"
+    },
+    "width": {
+      "type": "number",
+      "title": "Side pane width",
+      "description": "Columns, 24 or more. Empty: Claude Code decides. A width you dragged by hand wins",
+      "min": 24,
+      "max": 200
+    }
+  }
 }

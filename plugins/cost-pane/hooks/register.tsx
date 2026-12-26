@@ -3,6 +3,7 @@ import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 
 import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
+import { lookOf } from './look'
 
 const PANE = 'cost-pane'
 const TITLE = 'Session cost'
@@ -77,6 +78,7 @@ const isAsAsked = (asked: string | undefined, ran: string) =>
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(2)}` : n >= 1 ? `$${n.toFixed(3)}` : `$${n.toFixed(4)}`)
 const num = (n: number) =>
   n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
+const fitTo = (width: number) => (t: string) => (t.length > width ? `${t.slice(0, width - 1)}…` : t)
 
 // What was burnt since this process (or the last /clear) began, not since a
 // resumed session's first launch, days ago perhaps.
@@ -91,17 +93,29 @@ const costNow = async ($: EngineInterface, a: ActivityState) => {
   return a.staleAt !== undefined && (await $.state.get(costRef)).version === a.staleAt ? empty : s
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  // Fixed for this activation: a change in /config reloads the module.
+  const { placement, ink, seat } = lookOf(options)
+
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane' })
+    await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane', argumentHint: '[full]' })
     await settle($)
-    void $.ui.open({ id: PANE, title: TITLE })
+    if (placement === 'side') void $.ui.open({ id: PANE, title: TITLE, ...seat })
+    // The pane outlives the reload that a change of placement makes.
+    else void $.ui.close({ id: PANE })
     return next(e)
   })
 
-  on('command.run', { command: 'cost-pane' }, async $ => {
-    await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Session cost pane opened.' }
+  on('command.run', { command: 'cost-pane' }, async ($, e) => {
+    const arg = e.args.trim()
+    if (arg !== '' && arg !== 'full') return { text: 'Usage: /cost-pane [full]. Placement, text contrast, background and width are in /config.' }
+    if (arg === '') {
+      await $.ui.open({ id: PANE, title: TITLE, ...seat })
+      return { text: 'Session cost pane opened.' }
+    }
+    // Escape gives a side pane its dock back; with no dock to go to, it closes.
+    await $.ui.open({ id: PANE, title: TITLE, ...seat, placement: 'full', ...(placement === 'side' ? {} : { closeOnEscape: true as const }) })
+    return { text: 'Session cost opened full screen. Escape leaves it.' }
   })
 
   // /clear and /resume swap the conversation with no session.start. The cost value
@@ -269,6 +283,23 @@ export const register: Register = on => {
     return r
   })
 
+  if (placement === 'band')
+    on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+      const a = await read($, activity)
+      const s = await costNow($, a)
+      if (e.props.hasSurvey || (s.usd === 0 && sum(s.tokens) === 0)) return next(e)
+      const { Text } = $.ui.resolve(e)
+      const pace = await paceOf($, s, a)
+      const running = Object.entries(a.loops).filter(([id, l]) => id !== MAIN && l.status === 'runs').length
+      const parts = [
+        usd(s.usd),
+        ...(pace ? [`${usd(pace.perHour)}/h`] : []),
+        `${num(sum(s.tokens))} tok`,
+        ...(running ? [`${running} agent${running === 1 ? '' : 's'} running`] : []),
+      ]
+      return <Text {...ink.body}>{fitTo(Math.max(10, e.props.bodyColumns))(parts.join(' · '))}</Text>
+    })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const a = await read($, activity)
@@ -288,64 +319,62 @@ export const register: Register = on => {
     // 13 fixed lines, then each new section's heading, rows (one if empty) and gap.
     const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + Math.max(1, changes.length) + Math.max(1, calls.length)
     const room = Math.max(3, (e.viewport?.rows ?? 24) - used)
-    const width = Math.max(10, e.props.bodyColumns)
+    const fit = fitTo(Math.max(10, e.props.bodyColumns))
     const agentRow = (l: (typeof shown)[number]) => {
       const ok = l.model ? isAsAsked(l.asked, l.model) : undefined
       const status = l.status ?? 'done'
       const asked = l.asked ? ` · asked ${short(l.asked)}${ok === undefined ? '' : ok ? ' ✓' : ' ✗'}` : ''
       const secs = status !== 'runs' && l.ms !== undefined ? ` · ${Math.round(l.ms / 1000)}s` : ''
-      const color = ok === false || status === 'fail' ? 'red' : status === 'runs' ? 'yellow' : 'green'
       return (
         <Box flexDirection="column">
-          <Text color={color}>{fit(`  ${status} ${l.type}${asked}${l.model ? '' : ' · no answer yet'}`)}</Text>
-          <Text dimColor>{fit(`       ${l.tokens === undefined ? (status === 'runs' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
+          <Text {...ink[ok === false ? 'fail' : status]}>{fit(`  ${status} ${l.type}${asked}${l.model ? '' : ' · no answer yet'}`)}</Text>
+          <Text {...ink.faint}>{fit(`       ${l.tokens === undefined ? (status === 'runs' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
         </Box>
       )
     }
-    const fit = (t: string) => (t.length > width ? `${t.slice(0, width - 1)}…` : t)
     const recent = s.turns.slice(-room).reverse()
 
     return (
       <Box flexDirection="column">
-        <Text dimColor>Burnt this session</Text>
-        <Text bold color="yellow">{usd(s.usd)}</Text>
-        {pace && <Text dimColor>{usd(pace.perHour)}/h · {Math.round(pace.mins)} min</Text>}
+        <Text {...ink.faint}>Burnt this session (estimate)</Text>
+        <Text {...ink.total}>{usd(s.usd)}</Text>
+        {pace && <Text {...ink.faint}>{usd(pace.perHour)}/h · {Math.round(pace.mins)} min</Text>}
         <Text> </Text>
-        <Text bold>Tokens (main + agents) {num(sum(k))}</Text>
-        <Text>  in      {num(k.input)}</Text>
-        <Text>  out     {num(k.output)}</Text>
-        <Text>  cache r {num(k.cacheRead)}</Text>
-        <Text>  cache w {num(k.cacheWrite)}</Text>
+        <Text {...ink.heading}>Tokens (main + agents) {num(sum(k))}</Text>
+        <Text {...ink.body}>  in      {num(k.input)}</Text>
+        <Text {...ink.body}>  out     {num(k.output)}</Text>
+        <Text {...ink.body}>  cache r {num(k.cacheRead)}</Text>
+        <Text {...ink.body}>  cache w {num(k.cacheWrite)}</Text>
         <Text> </Text>
-        <Text bold>Models that answered</Text>
-        {models.length === 0 && <Text dimColor>No requests yet.</Text>}
+        <Text {...ink.heading}>Models that answered</Text>
+        {models.length === 0 && <Text {...ink.faint}>No requests yet.</Text>}
         {models.map(([m, st]) => (
           <Box flexDirection="column">
-            <Text bold color="cyan">{fit(`${short(m)} ${st.requests} req ${st.tools} tools ${num(st.tokens)}`)}</Text>
+            <Text {...ink.model}>{fit(`${short(m)} ${st.requests} req ${st.tools} tools ${num(st.tokens)}`)}</Text>
             {shown.filter(l => l.model === m).map(agentRow)}
           </Box>
         ))}
         {loose.map(agentRow)}
         <Text> </Text>
-        <Text bold>Model changes</Text>
-        {changes.length === 0 && <Text dimColor>None yet.</Text>}
+        <Text {...ink.heading}>Model changes</Text>
+        {changes.length === 0 && <Text {...ink.faint}>None yet.</Text>}
         {changes.map(c => {
           const type = a.loops[c.loop]?.type ?? 'agent'
-          return <Text color="cyan">{fit(`${type}: ${short(c.from ?? '')} → ${short(c.to)}`)}</Text>
+          return <Text {...ink.model}>{fit(`${type}: ${short(c.from ?? '')} → ${short(c.to)}`)}</Text>
         })}
         <Text> </Text>
-        <Text bold>Tool calls {a.callCount}</Text>
-        {calls.length === 0 && <Text dimColor>None yet.</Text>}
+        <Text {...ink.heading}>Tool calls {a.callCount}</Text>
+        {calls.length === 0 && <Text {...ink.faint}>None yet.</Text>}
         {calls.map(c => (
-          <Text dimColor={c.status === 'done'} color={c.status === 'fail' ? 'red' : undefined}>
+          <Text {...(c.status === 'fail' ? ink.fail : c.status === 'done' ? ink.faint : ink.body)}>
             {fit(`${c.status} ${c.tool} · ${c.loop === MAIN ? '' : `${a.loops[c.loop]?.type ?? 'agent'} `}${short(c.model)}`)}
           </Text>
         ))}
         <Text> </Text>
-        <Text bold>Recent turns</Text>
-        {recent.length === 0 && <Text dimColor>No turns yet.</Text>}
+        <Text {...ink.heading}>Recent turns</Text>
+        {recent.length === 0 && <Text {...ink.faint}>No turns yet.</Text>}
         {recent.map(t => (
-          <Text dimColor={t.usd === 0}>
+          <Text {...(t.usd === 0 ? ink.faint : ink.body)}>
             {fit(`${(t.agent ? '(agent)' : usd(t.usd)).padEnd(9)} ${num(t.tokens).padStart(6)} ${short(t.model)}${t.agent ? ` ${t.agent}` : ''}`)}
           </Text>
         ))}
