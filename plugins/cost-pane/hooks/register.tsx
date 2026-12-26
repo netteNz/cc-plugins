@@ -4,7 +4,7 @@ import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
 import { lookOf } from './look'
-import { isAmount, repair } from './repair'
+import { isAmount, label, repair, tidy } from './repair'
 
 const PANE = 'cost-pane'
 const TITLE = 'Session cost'
@@ -256,6 +256,7 @@ export const register: Register = (on, options) => {
       const key = e.agentId ?? MAIN
       const used = tokensOf(u)
       const t = sum(used)
+      const answered = label(u.model) || '?'
       // Counted here, not when the turn completes: totals move while it runs, and
       // an interrupted turn, which reports no usage, keeps what it used.
       await inTurn($, () =>
@@ -263,19 +264,19 @@ export const register: Register = (on, options) => {
           ...s,
           tokens: add(s.tokens, used),
           counted: { ...s.counted, [e.turnId]: add(s.counted[e.turnId] ?? none, used) },
-          models: bump(s.models, u.model, { requests: 1, tokens: t, tools: made.size }),
+          models: bump(s.models, answered, { requests: 1, tokens: t, tools: made.size }),
         })),
       )
       await update($, activity, s => {
         const loop = s.loops[key] ?? { type: e.agentId ? 'agent' : MAIN }
         return {
           ...s,
-          loops: { ...s.loops, [key]: { ...loop, model: u.model, tokens: (loop.tokens ?? 0) + t, tools: (loop.tools ?? 0) + made.size } },
-          calls: s.calls.map(c => (made.has(c.id) ? { ...c, model: u.model } : c)),
+          loops: { ...s.loops, [key]: { ...loop, model: answered, tokens: (loop.tokens ?? 0) + t, tools: (loop.tools ?? 0) + made.size } },
+          calls: s.calls.map(c => (made.has(c.id) ? { ...c, model: answered } : c)),
           changes:
-            loop.model === u.model
+            loop.model === answered
               ? s.changes
-              : [...s.changes, { loop: key, from: loop.model, to: u.model }].slice(-30),
+              : [...s.changes, { loop: key, from: loop.model, to: answered }].slice(-30),
         }
       })
     }
@@ -289,13 +290,22 @@ export const register: Register = (on, options) => {
       await update($, activity, s => ({
         ...s,
         // Keep a model already seen: the first request may beat this write.
-        loops: { ...s.loops, [id]: { ...s.loops[id], type: e.subagentType, asked: e.model, task: e.description } },
+        loops: {
+          ...s.loops,
+          [id]: {
+            ...s.loops[id],
+            type: label(e.subagentType) || 'agent',
+            asked: e.model === undefined ? undefined : label(e.model),
+            task: label(e.description),
+          },
+        },
       }))
     return r
   })
 
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id
+    const tool = label(e.tool)
     await update($, activity, s => {
       const loop = s.loops[e.agentId ?? MAIN]
       const model = loop?.model
@@ -304,7 +314,7 @@ export const register: Register = (on, options) => {
         callCount: s.callCount + 1,
         calls: [
           ...s.calls,
-          { id, tool: e.tool, loop: e.agentId ?? MAIN, model: model ?? '?', status: 'runs' as const },
+          { id, tool, loop: e.agentId ?? MAIN, model: model ?? '?', status: 'runs' as const },
         ].slice(-30),
       }
     })
@@ -349,7 +359,7 @@ export const register: Register = (on, options) => {
           tokens: add(s.tokens, rest),
           turns:
             (u && !before) || usd > 0 || sum(used) > 0
-              ? [...s.turns, { usd, model: u?.model ?? 'interrupted', tokens: sum(used), agent }].slice(-50)
+              ? [...s.turns, { usd, model: u ? label(u.model) || '?' : 'interrupted', tokens: sum(used), agent }].slice(-50)
               : s.turns,
         }
       })
@@ -387,7 +397,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const a = await read($, activity)
+    const a = tidy(await read($, activity))
     const s = await costNow($, a)
     const k = s.tokens
     const pace = await paceOf($, s, a)
