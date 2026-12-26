@@ -280,3 +280,66 @@ test('a change that waited its turn sees the count the one before it began', asy
   expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
   await ui.unmount()
 })
+
+// The agent has spent 1000 tokens of its turn when the conversation ends.
+const endedMidAgent = async ($: any, ledger: { usd: number }, reason = 'clear') => {
+  await boot($)
+  await start($, 't0'); await start($, 'a', 'a1')
+  await $.agent.spawn({ tool_use_id: 'u', prompt: 'p', description: 'dig', subagentType: 'Explore', model: 'sonnet', parentModel: 'x' } as any)
+  await step($, 'a', 'a1')
+  await start($, 'f', 'a2'); await done($, 'f', { agentId: 'a2', usage: usage('claude-ag') })
+  await measure($, ledger, 5); await done($, 't0', { usage: usage('claude-m0') })
+  await end($, reason)
+  ledger.usd = 0
+}
+
+test('an agent running across /clear keeps its name and brings only what it spends after', async ($, on) => {
+  const { ledger, clock } = engine(on)
+  stepper(on)
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a1' }))
+  await endedMidAgent($, ledger)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /runs Explore · asked sonnet/)).toBeDefined()
+  expect(await text(ui, /dig/)).toMatch(/0 tools · 0 tok/)
+  // The finished agent is gone.
+  expect(await text(ui, /done agent/)).toBe(undefined)
+  await measure($, ledger, 0.25)
+  await step($, 'a', 'a1')
+  // The turn reports both steps: the one before /clear is left out.
+  await done($, 'a', { agentId: 'a1', usage: usage('claude-ag', 1000) })
+  expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
+  expect(await text(ui, /^\(agent\)/)).toMatch(/1\.0k ag Explore$/)
+  await clock.advance(HOUR)
+  await start($, 't1'); await measure($, ledger, 0.75); await done($, 't1', { usage: usage('claude-m1') })
+  // What the ledger held as the count began is the next main turn's, and in the pace.
+  expect(await text(ui, /^\$0\.7500 .*m1/)).toBeDefined()
+  expect(await text(ui, /\/h/)).toBe('$0.7500/h · 60 min')
+  await ui.unmount()
+})
+
+test('an agent that spent nothing after /clear leaves no row, however often cleared', async ($, on) => {
+  const { ledger } = engine(on)
+  stepper(on)
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a1' }))
+  await endedMidAgent($, ledger)
+  await end($, 'clear')
+  await done($, 'a', { agentId: 'a1', usage: usage('claude-ag', 500) })
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /done Explore/)).toBeDefined()
+  expect(await text(ui, /^Tokens/)).toMatch(/ 0$/)
+  expect(await text(ui, /No turns yet/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('after /resume the ledger\'s total is still where the count starts', async ($, on) => {
+  const { ledger } = engine(on)
+  stepper(on)
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a1' }))
+  await endedMidAgent($, ledger, 'resume')
+  ledger.usd = 7
+  await start($, 't1'); await measure($, ledger, 7.5); await done($, 't1', { usage: usage('claude-m1') })
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$0\.5000 .*m1/)).toBeDefined()
+  expect(await text(ui, /runs Explore/)).toBeDefined()
+  await ui.unmount()
+})
