@@ -288,7 +288,7 @@ export const register: Register = (on, options) => {
       const a = await read($, activity)
       const s = await costNow($, a)
       if (e.props.hasSurvey || (s.usd === 0 && sum(s.tokens) === 0)) return next(e)
-      const { Text } = $.ui.resolve(e)
+      const { Box, Text } = $.ui.resolve(e)
       const pace = await paceOf($, s, a)
       const running = Object.entries(a.loops).filter(([id, l]) => id !== MAIN && l.status === 'runs').length
       const parts = [
@@ -297,7 +297,13 @@ export const register: Register = (on, options) => {
         `${num(sum(s.tokens))} tok`,
         ...(running ? [`${running} agent${running === 1 ? '' : 's'} running`] : []),
       ]
-      return <Text {...ink.body}>{fitTo(Math.max(10, e.props.bodyColumns))(parts.join(' · '))}</Text>
+      // A blank row sets the line off from the transcript. With one row to spare
+      // it would push the line itself out of sight, so it goes first.
+      return (
+        <Box paddingTop={e.props.maxRows > 1 ? 1 : 0}>
+          <Text {...ink.body}>{fitTo(Math.max(10, e.props.bodyColumns))(parts.join(' · '))}</Text>
+        </Box>
+      )
     })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

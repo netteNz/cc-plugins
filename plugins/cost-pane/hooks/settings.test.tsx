@@ -48,6 +48,16 @@ describe('placement', () => {
     await $.turn.start({ text: '', turnId: 'a', agentId: 'a1' })
     const ui = await $.ui.mount(BAND as any)
     expect((await ui.find({ type: 'Text' }))?.text).toBe('$1.500 · $0.0000/h · 0 tok · 1 agent running')
+    expect((await ui.find({ type: 'Box' }))?.props?.paddingTop).toBe(1)
+    await ui.unmount()
+  })
+
+  test('band: no blank row where only one row fits', { options: { placement: 'band' } }, async ($, on) => {
+    engine(on)
+    await boot($)
+    const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, maxRows: 1, scroll: { offset: 0, bodyRows: 1 } } } as any)
+    expect((await ui.find({ type: 'Box' }))?.props?.paddingTop).toBe(0)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/^\$1\.500/)
     await ui.unmount()
   })
 
