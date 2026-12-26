@@ -33,6 +33,7 @@ export type ModelChange = { loop: string; from?: string; to: string }
 export type ToolRow = { id: string; tool: string; loop: string; model: string; status: 'runs' | 'done' | 'fail' }
 // This process's own. `since`: when and at what total its count began; absent
 // until settled. `staleAt`: the cost value's version when its conversation ended.
+// `held`: changes to the cost value that wait for the count to begin.
 export type ActivityState = {
   loops: Record<string, Loop>
   changes: ModelChange[]
@@ -40,6 +41,7 @@ export type ActivityState = {
   callCount: number
   since?: { at: number; usd: number }
   staleAt?: number
+  held?: CostState
 }
 
 declare module 'claude-code' {
