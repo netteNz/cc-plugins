@@ -114,3 +114,23 @@ test('provider prefixes and ARNs are left off every row, and the account with th
   expect(all).toContain('sonnet-4-5-20250929-v1:0 1 req 0 tools 1.0k')
   expect(all).toContain('custom-model 1 req 0 tools 1.0k')
 })
+
+for (const [reason, why] of [['aborted', 'interrupted'], ['error', 'error'], ['refusal', 'refused']] as const)
+  test(`a turn with no usage that ends in ${reason} is labelled ${why}`, async ($, on) => {
+    engine(on)
+    await boot($)
+    await $.turn.start({ text: '', turnId: 't' })
+    await step($, 't', 'claude-m0')
+    await done($, 't', { reason, isAborted: reason === 'aborted' })
+    const all = await draw($)
+    expect(all.at(-1)).toBe(`$0.0000     1.0k ${why}`)
+  })
+
+test('an agent spawned and not yet started is not shown as done', async ($, on) => {
+  engine(on)
+  await boot($)
+  await spawn($, 'g', 'Explore')
+  const all = await draw($)
+  expect(all).toContain('  starts Explore · no answer yet')
+  expect(all).toContain('       starting · d')
+})
