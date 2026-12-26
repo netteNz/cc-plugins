@@ -4,6 +4,7 @@ import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
 import { lookOf } from './look'
+import { isAmount, repair } from './repair'
 
 const PANE = 'cost-pane'
 const TITLE = 'Session cost'
@@ -16,9 +17,9 @@ const idle: ActivityState = { loops: {}, changes: [], calls: [], callCount: 0 }
 const activity = atom({ plugin: 'cost-pane', key: 'activity' } as const, idle, { shape: 'activity-2' })
 
 // Every cost write goes through here: one without `lasts` would stop a resume
-// from bringing the value back.
+// from bringing the value back. What stands is repaired before it is changed.
 const keep = ($: EngineInterface, change: (s: CostState) => CostState) =>
-  update($, cost, change, { lasts: 'transcript' })
+  update($, cost, s => change(repair(s)), { lasts: 'transcript' })
 
 const tokensOf = (u: ModelUsage): Tokens => ({
   input: u.input_tokens,
@@ -88,9 +89,6 @@ const inTurn = <T,>($: EngineInterface, job: () => Promise<T>) => {
   return run
 }
 
-// A ledger total worth taking.
-const isAmount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
-
 // Starts this process's count, once: takes the ledger's total as the base, drops
 // a cost value left over from a conversation that ended (`staleAt`), and adds
 // what was held meanwhile.
@@ -148,7 +146,7 @@ const paceOf = async ($: EngineInterface, s: CostState, a: ActivityState) => {
 // The cost value as it stands: before the count begins, without an ended
 // conversation's and with what is held.
 const costNow = async ($: EngineInterface, a: ActivityState) => {
-  const s = await read($, cost)
+  const s = repair(await read($, cost))
   if (a.since) return s
   const isStale = a.staleAt !== undefined && (await $.state.get(costRef)).version === a.staleAt
   return fold(isStale ? empty : s, a.held)
