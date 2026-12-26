@@ -357,6 +357,7 @@ const swappable = (on: any) => {
     return { value: { isSet: true, version: version + 1 } }
   })
   return {
+    stored: (key: string) => (all.get(key)?.value as any)?.value,
     swap: (back?: unknown) => {
       all = new Map(back === undefined ? [] : [['cost', { value: { shape: 'cost-2', value: back }, version: 1 }]])
     },
@@ -415,5 +416,72 @@ test('what an agent resolved to is handed over /clear with it', async ($, on) =>
   const ui = await $.ui.mount(PANE as any)
   // `claude-ag` has no family: only the resolved model can vouch for it.
   expect(await text(ui, /runs Explore/)).toBe('  runs Explore · asked sonnet ✓')
+  await ui.unmount()
+})
+
+test('a turn that used nothing still takes its own late cost', async ($, on) => {
+  const { ledger } = engine(on)
+  await boot($)
+  await start($, 't0'); await measure($, ledger, 1); await done($, 't0', { usage: usage('claude-m0') })
+  await start($, 't1'); await done($, 't1', { reason: 'aborted', isAborted: true })
+  await measure($, ledger, 3)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$1\.000 .*m0/)).toBeDefined()
+  expect(await text(ui, /^\$2\.000 .*interrupted/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('an earlier turn completing late does not end the current one', async ($, on) => {
+  const { ledger } = engine(on)
+  await boot($)
+  await start($, 't0'); await start($, 't1')
+  await done($, 't0', { usage: usage('claude-m0') })
+  await measure($, ledger, 2)
+  const ui = await $.ui.mount(PANE as any)
+  // The growth waits for the running turn's row.
+  expect(await text(ui, /^\$0\.0000 .*m0/)).toBeDefined()
+  await done($, 't1', { usage: usage('claude-m1') })
+  expect(await text(ui, /^\$2\.000 .*m1/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('a turn from before /clear gets no row, one begun after does', async ($, on) => {
+  const { ledger } = engine(on)
+  const state = swappable(on)
+  await boot($)
+  await start($, 't0')
+  await end($, 'clear')
+  state.swap()
+  ledger.usd = 0
+  await done($, 't0', { reason: 'aborted', isAborted: true })
+  // The stand-in store draws nothing again: mount anew after each write.
+  let ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /No turns yet/)).toBeDefined()
+  await ui.unmount()
+  await start($, 't1'); await done($, 't1', { reason: 'aborted', isAborted: true })
+  ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /interrupted/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('what a killed process left mid-turn is closed off before the next turn', async ($, on) => {
+  const { ledger } = engine(on, 4)
+  const state = swappable(on)
+  const spent = { input: 300, output: 200, cacheRead: 0, cacheWrite: 0 }
+  state.swap({
+    usd: 4, tokens: spent, turns: [{ usd: 3.5, model: 'claude-old', tokens: 9 }], models: {},
+    counted: { gone: spent }, isRunning: true, pending: 0.5,
+  })
+  await boot($)
+  expect(state.stored('cost').counted).toEqual({})
+  let ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /interrupted/)).toBe('$0.5000      500 interrupted')
+  await ui.unmount()
+  // No turn runs: late growth belongs to the last row.
+  await measure($, ledger, 4.25)
+  await start($, 't1'); await measure($, ledger, 5.25); await done($, 't1', { usage: usage('claude-m1') })
+  ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /interrupted/)).toBe('$0.7500      500 interrupted')
+  expect(await text(ui, /^\$1\.000 .*m1/)).toBeDefined()
   await ui.unmount()
 })
