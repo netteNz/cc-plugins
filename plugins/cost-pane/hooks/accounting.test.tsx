@@ -403,3 +403,17 @@ test('a resumed value at the version the ended one stood at is not taken for it'
   expect(await text(ui, /^Tokens/)).toMatch(/ 4\.0k$/)
   await ui.unmount()
 })
+
+test('what an agent resolved to is handed over /clear with it', async ($, on) => {
+  const { ledger } = engine(on)
+  stepper(on)
+  on('agent.spawn', () => ({ model: 'claude-ag', agentId: 'a1' }))
+  const state = swappable(on)
+  await endedMidAgent($, ledger)
+  state.swap()
+  await step($, 'a', 'a1')
+  const ui = await $.ui.mount(PANE as any)
+  // `claude-ag` has no family: only the resolved model can vouch for it.
+  expect(await text(ui, /runs Explore/)).toBe('  runs Explore · asked sonnet ✓')
+  await ui.unmount()
+})

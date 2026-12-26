@@ -56,7 +56,7 @@ export const repair = (value: unknown): CostState => {
 }
 
 const maybe = (name: string | undefined) => (name === undefined ? undefined : label(name))
-const loop = (l: Loop): Loop => ({ ...l, type: label(l.type) || 'agent', asked: maybe(l.asked), model: maybe(l.model), task: maybe(l.task) })
+const loop = (l: Loop): Loop => ({ ...l, type: label(l.type) || 'agent', asked: maybe(l.asked), resolved: maybe(l.resolved), model: maybe(l.model), task: maybe(l.task) })
 
 // The activity value survives a reload, so what an earlier version stored under
 // these names is cleaned again where it is drawn.
