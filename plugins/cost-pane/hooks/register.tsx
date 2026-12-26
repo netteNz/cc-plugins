@@ -91,6 +91,14 @@ const fold = (base: CostState, held: CostState = empty): CostState => {
   }
 }
 
+// A process that died mid-turn leaves that turn's marks in the kept value: no
+// turn runs now, and what waited for a row gets one before the next turn takes it.
+const rested = (s: CostState): CostState => {
+  const usd = s.pending ?? 0
+  const row = { usd, model: 'interrupted', tokens: sum(Object.values(s.counted).reduce((all, k) => add(all, k), none)) }
+  return { ...s, isRunning: false, counted: {}, pending: 0, turns: usd > 0 ? [...s.turns, row].slice(-50) : s.turns }
+}
+
 // Settling, ending and measuring each read, then write: run one at a time. The
 // `state.set` hook runs inside these writes, so it must never wait here.
 // Every `get` of a dispatch reads the moment of its first, until it writes: each
@@ -117,7 +125,7 @@ const settle = async ($: EngineInterface, total?: number) => {
   // After /clear the ledger began again at $0: what it holds already was spent
   // since, and waits for a main turn's row.
   await keep($, s => {
-    const all = fold(isStale ? empty : s, held)
+    const all = fold(isStale ? empty : rested(s), held)
     return { ...all, usd, ...(cleared === undefined ? {} : { pending: (all.pending ?? 0) + usd }) }
   })
   const began = cleared === undefined ? { at: await $.clock.now(), usd } : { at: cleared, usd: 0 }
@@ -246,6 +254,7 @@ export const register: Register = (on, options) => {
       await inTurn($, async () => {
         await settle($)
         await record($, s => ({ ...s, isRunning: true }))
+        await alter($, a => ({ ...a, turn: e.turnId }))
       })
     } else {
       const startedAt = await $.clock.now()
@@ -363,7 +372,12 @@ export const register: Register = (on, options) => {
     const agent = e.agentId === undefined ? undefined : ((await read($, activity)).loops[e.agentId]?.type ?? 'agent')
     await inTurn($, async () => {
       // What this turn spent in a conversation since ended: no part of this one.
-      const before = (await read($, activity)).carried?.[e.turnId]
+      const { carried, turn } = await read($, activity)
+      const before = carried?.[e.turnId]
+      // The current main turn gets a row come what may: late cost lands on it,
+      // not on the one before. Another one ending does not stop it running.
+      const isCurrent = isMain && turn === e.turnId
+      const isOther = isMain && turn !== undefined && !isCurrent
       await record($, s => {
         const { [e.turnId]: seen = none, ...counted } = s.counted
         // Some runs' steps reach no hook: add what the turn reports beyond them.
@@ -372,11 +386,12 @@ export const register: Register = (on, options) => {
         const usd = isMain ? (s.pending ?? 0) : 0
         return {
           ...s,
-          ...(isMain ? { isRunning: false, pending: 0 } : {}),
+          ...(isMain ? { pending: 0 } : {}),
+          ...(isMain && !isOther ? { isRunning: false } : {}),
           counted,
           tokens: add(s.tokens, rest),
           turns:
-            (u && !before) || usd > 0 || sum(used) > 0
+            isCurrent || (u && !before) || usd > 0 || sum(used) > 0
               ? [...s.turns, { usd, model: u ? label(u.model) || '?' : noUsage[e.reason], tokens: sum(used), agent }].slice(-50)
               : s.turns,
         }
