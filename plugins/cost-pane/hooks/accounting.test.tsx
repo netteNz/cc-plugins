@@ -10,9 +10,12 @@ const HOUR = 3_600_000
 
 // The engine beneath: `ledger.usd` is what /cost would say.
 const engine = (on: any, usd = 0) => {
-  const ledger = { usd }
+  const ledger: { usd: number; gate?: Promise<void> } = { usd }
   const clock = mock.clock(on, { now: 100 * HOUR })
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: ledger.usd } } }))
+  on('session.usage', async () => {
+    await ledger.gate
+    return { value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: ledger.usd } } }
+  })
   on('session.measure', (_: any, e: any) => ({ changed: [...e.changed] }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.end', (_: any, e: any) => ({ sessionId: e.sessionId }))
@@ -138,4 +141,112 @@ test('a rewind keeps what was spent; a resume and own writes land', async () => 
   expect(landing({ value: 1, previous: 3 }, 'engine', false)).toBe(1)
   expect(landing({ value: 1 }, 'engine', true)).toBe(1)
   expect(landing({ value: 4, previous: 3 }, 'cost-pane', true)).toBe(4)
+})
+
+// Each step spends 500 in and 500 out; a subagent's answers as `claude-ag`.
+const stepper = (on: any) =>
+  on('turn.step', async function* (_: any, e: any) {
+    return { turnId: e.turnId, index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: usage(e.agentId ? 'claude-ag' : 'claude-m0', 500) } as any
+  })
+const step = async ($: any, turnId: string, agentId?: string) => {
+  for await (const _ of $.turn.step({ turnId, index: 0, model: 'x', messageCount: 1, agentId })) { /* drain */ }
+}
+// One main turn at $5 with an agent still running when the conversation ends.
+const endedWithAgent = async ($: any, ledger: { usd: number }, reason: string) => {
+  await boot($)
+  await start($, 't0'); await start($, 'a', 'a1'); await measure($, ledger, 5); await done($, 't0', { usage: usage('claude-m0') })
+  await end($, reason)
+  ledger.usd = 0
+}
+
+test('an agent writing after /clear does not bring the ended conversation back', async ($, on) => {
+  const { ledger } = engine(on)
+  stepper(on)
+  await endedWithAgent($, ledger, 'clear')
+  await step($, 'a', 'a1')
+  const ui = await $.ui.mount(PANE as any)
+  // Heard before the first settle: it shows, and nothing old does.
+  expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
+  expect(await text(ui, /m0/)).toBe(undefined)
+  expect(await text(ui, /^\$0\.0000$/)).toBeDefined()
+  await start($, 't1'); await done($, 't1', { usage: usage('claude-m1') })
+  expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
+  expect(await text(ui, /m0/)).toBe(undefined)
+  await ui.unmount()
+})
+
+// The kit cannot raise the engine's restore, so it is stood in at the state
+// door: the value reads as `back`, and the version noted as the conversation
+// ended reads one behind, as if the restore had moved it. The engine's rule
+// holds: a write of the plugin's made first wins, and there is no restore.
+const restorer = (on: any) => {
+  const at = { isEnding: false, wrote: false, back: undefined as unknown }
+  on('state.get', { plugin: 'cost-pane', key: 'cost' } as any, async (_: any, e: any, next: any) => {
+    const { value: r }: any = await next(e)
+    if (at.isEnding) return { value: { ...r, version: r.version - 1 } }
+    return { value: at.back === undefined ? r : { ...r, value: { shape: 'cost-2', value: at.back } } }
+  })
+  on('state.set', { plugin: 'cost-pane', key: 'cost' } as any, (_: any, e: any, next: any) => {
+    at.wrote = true
+    at.back = undefined
+    return next(e)
+  })
+  return at
+}
+
+test('an agent writing during /resume does not lose the resumed history', async ($, on) => {
+  const { ledger } = engine(on)
+  stepper(on)
+  const restore = restorer(on)
+  await boot($)
+  await start($, 't0'); await start($, 'a', 'a1'); await measure($, ledger, 5); await done($, 't0', { usage: usage('claude-m0') })
+  restore.isEnding = true
+  await end($, 'resume')
+  restore.isEnding = false
+  ledger.usd = 0
+  restore.wrote = false
+  await step($, 'a', 'a1')
+  if (!restore.wrote)
+    restore.back = {
+      usd: 7, tokens: { input: 2000, output: 2000, cacheRead: 0, cacheWrite: 0 },
+      turns: [{ usd: 7, model: 'claude-old', tokens: 4000 }], models: {}, counted: {},
+    }
+  ledger.usd = 7
+  await start($, 't1')
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$7\.000 .*old/)).toBeDefined()
+  expect(await text(ui, /^Tokens/)).toMatch(/ 5\.0k$/)
+  await ui.unmount()
+})
+
+test('a settle waiting on the ledger is not overtaken', async ($, on) => {
+  const { ledger, clock } = engine(on)
+  stepper(on)
+  let open = () => {}
+  await endedWithAgent($, ledger, 'clear')
+  await step($, 'a', 'a1')
+  // turn.start waits on the ledger while a measurement and a step arrive.
+  ledger.gate = new Promise<void>(r => (open = r))
+  const rest = [start($, 't1'), measure($, ledger, 0), step($, 'a', 'a1')]
+  await clock.advance(1)
+  open()
+  await Promise.all(rest)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^Tokens/)).toMatch(/ 2\.0k$/)
+  await ui.unmount()
+})
+
+test('a change that waited its turn sees the count the one before it began', async ($, on) => {
+  const { ledger, clock } = engine(on)
+  let open = () => {}
+  await endedWithAgent($, ledger, 'clear')
+  ledger.gate = new Promise<void>(r => (open = r))
+  // The agent's end has read the state before the settle ahead of it lands.
+  const rest = [start($, 't1'), done($, 'a', { agentId: 'a1', usage: usage('claude-ag', 500) })]
+  await clock.advance(1)
+  open()
+  await Promise.all(rest)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
+  await ui.unmount()
 })

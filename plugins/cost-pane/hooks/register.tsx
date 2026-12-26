@@ -36,18 +36,6 @@ const add = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => x + y)
 const lessen = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => Math.max(0, x - y))
 const sum = (k: Tokens) => k.input + k.output + k.cacheRead + k.cacheWrite
 
-// Starts this process's count, once: takes the ledger's total as the base, and
-// drops a cost value left over from a conversation that ended (`staleAt`).
-const settle = async ($: EngineInterface, total?: number) => {
-  const { since, staleAt } = await read($, activity)
-  if (since) return
-  const usd = total ?? (await $.session.usage()).cost?.usd ?? 0
-  const isStale = (await $.state.get(costRef)).version === staleAt
-  await keep($, s => ({ ...(isStale ? empty : s), usd }))
-  const at = await $.clock.now()
-  await update($, activity, s => (s.since ? s : { ...s, since: { at, usd }, staleAt: undefined }))
-}
-
 const MAIN = 'main'
 const short = (m: string) => m.replace(/^claude-/, '')
 const bump = (models: Record<string, ModelStat>, model: string, by: Partial<ModelStat>) => {
@@ -60,6 +48,55 @@ const bump = (models: Record<string, ModelStat>, model: string, by: Partial<Mode
       tokens: m.tokens + (by.tokens ?? 0),
     },
   }
+}
+// What was heard before the count began, folded into what the count starts from.
+const fold = (base: CostState, held: CostState = empty): CostState => {
+  const counted = { ...base.counted }
+  for (const [turn, k] of Object.entries(held.counted)) counted[turn] = add(counted[turn] ?? none, k)
+  return {
+    ...base,
+    counted,
+    tokens: add(base.tokens, held.tokens),
+    turns: [...base.turns, ...held.turns].slice(-50),
+    models: Object.entries(held.models).reduce((all, [model, stat]) => bump(all, model, stat), base.models),
+    ...(held.isRunning === undefined ? {} : { isRunning: held.isRunning }),
+    pending: (base.pending ?? 0) + (held.pending ?? 0),
+  }
+}
+
+// Settling, ending and measuring each read, then write: run one at a time. The
+// `state.set` hook runs inside these writes, so it must never wait here.
+// Every `get` of a dispatch reads the moment of its first, until it writes: each
+// job writes first, to see what the job before it left.
+let tail: Promise<unknown> = Promise.resolve()
+const inTurn = <T,>($: EngineInterface, job: () => Promise<T>) => {
+  const run = tail.then(async () => {
+    await update($, activity, a => a)
+    return job()
+  })
+  tail = run.catch(() => {})
+  return run
+}
+
+// Starts this process's count, once: takes the ledger's total as the base, drops
+// a cost value left over from a conversation that ended (`staleAt`), and adds
+// what was held meanwhile.
+const settle = async ($: EngineInterface, total?: number) => {
+  const { since, staleAt, held } = await read($, activity)
+  if (since) return
+  const usd = total ?? (await $.session.usage()).cost?.usd ?? 0
+  const isStale = (await $.state.get(costRef)).version === staleAt
+  await keep($, s => ({ ...fold(isStale ? empty : s, held), usd }))
+  const at = await $.clock.now()
+  await update($, activity, s => (s.since ? s : { ...s, since: { at, usd }, staleAt: undefined, held: undefined }))
+}
+
+// A change to the cost value. Until the count has begun it is held aside: a
+// write then could bring back the ended conversation, or stop a resume from
+// bringing back its own.
+const record = async ($: EngineInterface, change: (s: CostState) => CostState) => {
+  if ((await read($, activity)).since) await keep($, change)
+  else await update($, activity, a => ({ ...a, held: change(a.held ?? empty) }))
 }
 const MAX_LOOPS = 60
 // Drops the oldest finished agents; main and running ones always stay.
@@ -87,10 +124,13 @@ const paceOf = async ($: EngineInterface, s: CostState, a: ActivityState) => {
   const mins = Math.max(1, ((await $.clock.now()) - a.since.at) / 60000)
   return { mins, perHour: (Math.max(0, s.usd - a.since.usd) / mins) * 60 }
 }
-// The cost value, or an empty one while it is still the ended conversation's.
+// The cost value as it stands: before the count begins, without an ended
+// conversation's and with what is held.
 const costNow = async ($: EngineInterface, a: ActivityState) => {
   const s = await read($, cost)
-  return a.staleAt !== undefined && (await $.state.get(costRef)).version === a.staleAt ? empty : s
+  if (a.since) return s
+  const isStale = a.staleAt !== undefined && (await $.state.get(costRef)).version === a.staleAt
+  return fold(isStale ? empty : s, a.held)
 }
 
 export const register: Register = (on, options) => {
@@ -99,7 +139,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane', argumentHint: '[full]' })
-    await settle($)
+    await inTurn($, () => settle($))
     if (placement === 'side') void $.ui.open({ id: PANE, title: TITLE, ...seat })
     // The pane outlives the reload that a change of placement makes.
     else void $.ui.close({ id: PANE })
@@ -122,8 +162,10 @@ export const register: Register = (on, options) => {
   // is only marked here: a write now could reach the ended conversation's copy.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
-      const { version } = await $.state.get(costRef)
-      await update($, activity, () => ({ ...idle, staleAt: version }))
+      await inTurn($, async () => {
+        const { version } = await $.state.get(costRef)
+        await update($, activity, () => ({ ...idle, staleAt: version }))
+      })
     }
     return next(e)
   })
@@ -135,33 +177,36 @@ export const register: Register = (on, options) => {
 
   // Engine-pushed ledger total: same figure as /cost.
   on('session.measure', async ($, e, next) => {
-    if (e.cost) {
-      const total = e.cost.usd
-      if (!(await read($, activity)).since) await settle($, total)
-      else if (total < (await read($, cost)).usd) {
-        // The ledger only grows, so a smaller total is a new one.
-        const at = await $.clock.now()
-        await keep($, s => ({ ...empty, usd: total, pending: total, isRunning: s.isRunning }))
-        await update($, activity, () => ({ ...idle, since: { at, usd: 0 } }))
-      } else
-        await keep($, s => {
-          const delta = Math.max(0, total - s.usd)
-          // Between turns, late growth (a background agent's) belongs to the main
-          // turn that ended last: an agent's row shows no dollars. A running
-          // turn's own growth waits for its row.
-          const last = s.isRunning ? -1 : s.turns.findLastIndex(t => !t.agent)
-          if (last < 0) return { ...s, usd: total, pending: (s.pending ?? 0) + delta }
-          return { ...s, usd: total, turns: s.turns.map((t, i) => (i === last ? { ...t, usd: t.usd + delta } : t)) }
-        })
-    }
+    const total = e.cost?.usd
+    if (total !== undefined)
+      await inTurn($, async () => {
+        if (!(await read($, activity)).since) await settle($, total)
+        else if (total < (await read($, cost)).usd) {
+          // The ledger only grows, so a smaller total is a new one.
+          const at = await $.clock.now()
+          await keep($, s => ({ ...empty, usd: total, pending: total, isRunning: s.isRunning }))
+          await update($, activity, () => ({ ...idle, since: { at, usd: 0 } }))
+        } else
+          await keep($, s => {
+            const delta = Math.max(0, total - s.usd)
+            // Between turns, late growth (a background agent's) belongs to the main
+            // turn that ended last: an agent's row shows no dollars. A running
+            // turn's own growth waits for its row.
+            const last = s.isRunning ? -1 : s.turns.findLastIndex(t => !t.agent)
+            if (last < 0) return { ...s, usd: total, pending: (s.pending ?? 0) + delta }
+            return { ...s, usd: total, turns: s.turns.map((t, i) => (i === last ? { ...t, usd: t.usd + delta } : t)) }
+          })
+      })
     return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
     const id = e.agentId
     if (id === undefined) {
-      await settle($)
-      await keep($, s => ({ ...s, isRunning: true }))
+      await inTurn($, async () => {
+        await settle($)
+        await record($, s => ({ ...s, isRunning: true }))
+      })
     } else {
       const startedAt = await $.clock.now()
       await update($, activity, s => ({
@@ -190,12 +235,14 @@ export const register: Register = (on, options) => {
       const t = sum(used)
       // Counted here, not when the turn completes: totals move while it runs, and
       // an interrupted turn, which reports no usage, keeps what it used.
-      await keep($, s => ({
-        ...s,
-        tokens: add(s.tokens, used),
-        counted: { ...s.counted, [e.turnId]: add(s.counted[e.turnId] ?? none, used) },
-        models: bump(s.models, u.model, { requests: 1, tokens: t, tools: made.size }),
-      }))
+      await inTurn($, () =>
+        record($, s => ({
+          ...s,
+          tokens: add(s.tokens, used),
+          counted: { ...s.counted, [e.turnId]: add(s.counted[e.turnId] ?? none, used) },
+          models: bump(s.models, u.model, { requests: 1, tokens: t, tools: made.size }),
+        })),
+      )
       await update($, activity, s => {
         const loop = s.loops[key] ?? { type: e.agentId ? 'agent' : MAIN }
         return {
@@ -263,23 +310,25 @@ export const register: Register = (on, options) => {
         return { ...s, loops: prune({ ...s.loops, [id]: { ...loop, status, ms: e.durationMs } }) }
       })
     const agent = e.agentId === undefined ? undefined : ((await read($, activity)).loops[e.agentId]?.type ?? 'agent')
-    await keep($, s => {
-      const { [e.turnId]: seen = none, ...counted } = s.counted
-      // Some runs' steps reach no hook: add what the turn reports beyond them.
-      const rest = u ? lessen(tokensOf(u), seen) : none
-      const used = add(seen, rest)
-      const usd = isMain ? (s.pending ?? 0) : 0
-      return {
-        ...s,
-        ...(isMain ? { isRunning: false, pending: 0 } : {}),
-        counted,
-        tokens: add(s.tokens, rest),
-        turns:
-          u || usd > 0 || sum(used) > 0
-            ? [...s.turns, { usd, model: u?.model ?? 'interrupted', tokens: sum(used), agent }].slice(-50)
-            : s.turns,
-      }
-    })
+    await inTurn($, () =>
+      record($, s => {
+        const { [e.turnId]: seen = none, ...counted } = s.counted
+        // Some runs' steps reach no hook: add what the turn reports beyond them.
+        const rest = u ? lessen(tokensOf(u), seen) : none
+        const used = add(seen, rest)
+        const usd = isMain ? (s.pending ?? 0) : 0
+        return {
+          ...s,
+          ...(isMain ? { isRunning: false, pending: 0 } : {}),
+          counted,
+          tokens: add(s.tokens, rest),
+          turns:
+            u || usd > 0 || sum(used) > 0
+              ? [...s.turns, { usd, model: u?.model ?? 'interrupted', tokens: sum(used), agent }].slice(-50)
+              : s.turns,
+        }
+      }),
+    )
     return r
   })
 
