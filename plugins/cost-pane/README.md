@@ -7,7 +7,7 @@ A docked Claude Code pane that updates live with:
 - the models that actually answered, compared with the model each subagent was asked to use (✓ / ✗)
 - model changes, recent tool calls and cost per recent turn
 
-The pane opens when a session starts. Run `/cost-pane` to reopen it. In a narrow terminal it may wait until there is room to dock.
+The pane opens when a session starts. Run `/cost-pane` to reopen it, or `/cost-pane full` for the whole window (Escape leaves). In a narrow terminal it may wait until there is room to dock.
 
 ## Install
 
@@ -15,8 +15,21 @@ The pane opens when a session starts. Run `/cost-pane` to reopen it. In a narrow
 /plugin install cost-pane --marketplace netteNz/cc-plugins
 ```
 
+## Settings
+
+In `/config`:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Placement | `side`: docked pane. `band`: one line above the prompt. `off`: only when you run `/cost-pane` | `side` |
+| Text contrast | `soft`: greys only. `normal`: theme colors. `high`: full-strength text | `high` |
+| Pane background | `clear`: no fill. `theme`: Claude Code's pane color. `solid`: a painted block | `clear` |
+| Side pane width | Columns, 24 or more. A width you dragged by hand wins | Claude Code decides |
+
+Claude Code chooses which side the pane docks on. A terminal pane cannot be partly transparent: with `clear`, the terminal's own background shows, so lower your terminal's opacity for a see-through pane.
+
 ## Notes
 
 - Developed and tested on Claude Code 2.1.358. It is a hooks module (`hooks/register.tsx`), so Claude Code must be recent enough to support those.
-- It has no dependencies or settings. It makes no network calls and writes no files of its own. Costs, token counts, and model and agent names are kept with the conversation in its transcript, so resuming a session brings them back.
+- It has no dependencies. It makes no network calls and writes no files of its own. Costs, token counts, and model and agent names are kept with the conversation in its transcript, so resuming a session brings them back.
 - Subagent cost is included in the session total and in the main turn it ran under or after, but is not itemized, so agent rows under "Recent turns" show `(agent)` instead of a price.
