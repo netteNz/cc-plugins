@@ -4,6 +4,7 @@ import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
 import { lookOf } from './look'
+import { asAsked, short } from './models'
 import { isAmount, label, repair, tidy } from './repair'
 
 const PANE = 'cost-pane'
@@ -38,7 +39,6 @@ const lessen = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => Math.max(0, x - y
 const sum = (k: Tokens) => k.input + k.output + k.cacheRead + k.cacheWrite
 
 const MAIN = 'main'
-const short = (m: string) => m.replace(/^claude-/, '')
 const bump = (models: Record<string, ModelStat>, model: string, by: Partial<ModelStat>) => {
   const m = models[model] ?? { requests: 0, tools: 0, tokens: 0 }
   return {
@@ -55,9 +55,9 @@ const carryOn = (loops: Record<string, Loop>): Record<string, Loop> =>
   Object.fromEntries(
     Object.entries(loops)
       .filter(([id, l]) => id !== MAIN && l.status !== 'done' && l.status !== 'fail')
-      .map(([id, { type, asked, task, model, status, tokens }]) => [
+      .map(([id, { type, asked, resolved, task, model, status, tokens }]) => [
         id,
-        { type, asked, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
+        { type, asked, resolved, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
       ]),
   )
 // What `session.end` leaves the next conversation. Claude Code empties the state
@@ -140,11 +140,6 @@ const prune = (loops: Record<string, Loop>) => {
   const old = new Set(entries.filter(([id, l]) => id !== MAIN && l.status !== 'runs').slice(0, extra).map(([id]) => id))
   return Object.fromEntries(entries.filter(([id]) => !old.has(id)))
 }
-// Whether the model that answered is the one the Agent call asked for;
-// undefined when the call named none.
-const isAsAsked = (asked: string | undefined, ran: string) =>
-  asked && asked !== 'inherit' ? ran.includes(asked.replace(/\[.*$/, '')) : undefined
-
 const usd = (n: number) => (n >= 100 ? `$${n.toFixed(2)}` : n >= 1 ? `$${n.toFixed(3)}` : `$${n.toFixed(4)}`)
 const num = (n: number) =>
   n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
@@ -316,6 +311,7 @@ export const register: Register = (on, options) => {
             ...s.loops[id],
             type: label(e.subagentType) || 'agent',
             asked: e.model === undefined ? undefined : label(e.model),
+            resolved: label(r.model) || undefined,
             task: label(e.description),
           },
         },
@@ -442,7 +438,7 @@ export const register: Register = (on, options) => {
     const more = (n: number, what: string) => `+${n} more ${what}${n === 1 ? '' : 's'}`
     // `named`: a row under no model says itself which one answered.
     const agentRow = (l: (typeof shown)[number], named = false) => {
-      const ok = l.model ? isAsAsked(l.asked, l.model) : undefined
+      const ok = l.model ? asAsked(l.asked, l.model, l.resolved) : undefined
       const status = l.status ?? 'done'
       const asked = l.asked ? ` · asked ${short(l.asked)}${ok === undefined ? '' : ok ? ' ✓' : ' ✗'}` : ''
       const secs = status !== 'runs' && l.ms !== undefined ? ` · ${Math.round(l.ms / 1000)}s` : ''

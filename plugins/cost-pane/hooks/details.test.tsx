@@ -67,3 +67,50 @@ test('models past the sixth and agents past the eighth are counted, not dropped'
   // The three lines added come out of the turns' room.
   expect(all.slice(all.indexOf('Recent turns') + 1)).toHaveLength(11)
 })
+
+// [asked, what the spawn resolved to, what answered, the mark]
+const ARN = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+const MARKS = [
+  // Another model forced on the agent: certain, whatever it resolved to.
+  ['sonnet', 'claude-opus-5-5', 'claude-opus-5-5', ' ✗'],
+  ['claude-sonnet-4-5', 'x', 'claude-sonnet-5-6', ' ✗'],
+  ['claude-sonnet-4-5', 'x', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', ' ✓'],
+  ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'x', 'claude-sonnet-4-5@20250929', ' ✓'],
+  ['claude-sonnet-4-5', 'x', ARN, ' ✓'],
+  ['haiku[1m]', 'x', 'claude-haiku-5-5', ' ✓'],
+  ['sonnet', 'my-deploy', 'my-deploy', ' ✓'],
+  ['sonnet', 'x', 'my-deploy', ''],
+  ['opusplan', 'claude-sonnet-5-6', 'claude-sonnet-5-6', ' ✓'],
+  ['opusplan', 'x', 'claude-sonnet-5-6', ''],
+  ['inherit', 'claude-opus-5-5', 'claude-opus-5-5', ''],
+] as const
+for (const [asked, resolved, ran, mark] of MARKS)
+  test(`asked ${asked}, resolved ${resolved}, ran ${ran}: ${mark.trim() || 'no mark'}`, async ($, on) => {
+    const spawned = engine(on)
+    spawned.model = resolved
+    await boot($)
+    await $.turn.start({ text: '', turnId: 'a', agentId: 'g' })
+    await spawn($, 'g', 'Explore', asked)
+    await step($, 'a', ran, 'g')
+    const row = (await draw($)).find(t => t.startsWith('  runs Explore'))
+    expect(row?.replace(/^.* asked [^ ]+/, '')).toBe(mark)
+  })
+
+test('provider prefixes and ARNs are left off every row, and the account with them', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as any)
+  await boot($)
+  await $.turn.start({ text: '', turnId: 't' })
+  await step($, 't', 'eu.anthropic.claude-opus-5-5')
+  await step($, 't', ARN)
+  await step($, 't', 'arn:aws:bedrock:us-east-1:123456789012:custom-model')
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'u' })
+  await done($, 't', { usage: { input_tokens: 500, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: ARN } })
+  await $.turn.start({ text: '', turnId: 'a', agentId: 'g' })
+  await spawn($, 'g', 'Explore', ARN)
+  const all = await draw($)
+  expect(all.filter(t => /123456789012|anthropic|arn:/.test(t))).toEqual([])
+  expect(all).toContain('opus-5-5 1 req 0 tools 1.0k')
+  expect(all).toContain('sonnet-4-5-20250929-v1:0 1 req 0 tools 1.0k')
+  expect(all).toContain('custom-model 1 req 0 tools 1.0k')
+})

@@ -19,6 +19,8 @@ export type CostState = {
 export type Loop = {
   type: string
   asked?: string
+  // What the spawn said it would run on.
+  resolved?: string
   model?: string
   task?: string
   status?: 'runs' | 'done' | 'fail'
