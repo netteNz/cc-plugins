@@ -78,13 +78,17 @@ const inTurn = <T,>($: EngineInterface, job: () => Promise<T>) => {
   return run
 }
 
+// A ledger total worth taking.
+const isAmount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+
 // Starts this process's count, once: takes the ledger's total as the base, drops
 // a cost value left over from a conversation that ended (`staleAt`), and adds
 // what was held meanwhile.
 const settle = async ($: EngineInterface, total?: number) => {
   const { since, staleAt, held } = await read($, activity)
   if (since) return
-  const usd = total ?? (await $.session.usage()).cost?.usd ?? 0
+  const heard = total ?? (await $.session.usage()).cost?.usd
+  const usd = isAmount(heard) ? heard : 0
   const isStale = (await $.state.get(costRef)).version === staleAt
   await keep($, s => ({ ...fold(isStale ? empty : s, held), usd }))
   const at = await $.clock.now()
@@ -178,24 +182,24 @@ export const register: Register = (on, options) => {
   // Engine-pushed ledger total: same figure as /cost.
   on('session.measure', async ($, e, next) => {
     const total = e.cost?.usd
-    if (total !== undefined)
+    if (isAmount(total))
       await inTurn($, async () => {
-        if (!(await read($, activity)).since) await settle($, total)
-        else if (total < (await read($, cost)).usd) {
-          // The ledger only grows, so a smaller total is a new one.
-          const at = await $.clock.now()
-          await keep($, s => ({ ...empty, usd: total, pending: total, isRunning: s.isRunning }))
-          await update($, activity, () => ({ ...idle, since: { at, usd: 0 } }))
-        } else
-          await keep($, s => {
-            const delta = Math.max(0, total - s.usd)
-            // Between turns, late growth (a background agent's) belongs to the main
-            // turn that ended last: an agent's row shows no dollars. A running
-            // turn's own growth waits for its row.
-            const last = s.isRunning ? -1 : s.turns.findLastIndex(t => !t.agent)
-            if (last < 0) return { ...s, usd: total, pending: (s.pending ?? 0) + delta }
-            return { ...s, usd: total, turns: s.turns.map((t, i) => (i === last ? { ...t, usd: t.usd + delta } : t)) }
-          })
+        const { since } = await read($, activity)
+        if (!since) return settle($, total)
+        // The pace counts from no higher than the total stands.
+        if (total < since.usd) await update($, activity, a => ({ ...a, since: { ...since, usd: total } }))
+        await keep($, s => {
+          // /clear, /resume and a new process restart the ledger, and are told by
+          // `session.end`: a dip here keeps the history and follows /cost.
+          if (total < s.usd) return { ...s, usd: total, pending: Math.min(s.pending ?? 0, total) }
+          const delta = total - s.usd
+          // Between turns, late growth (a background agent's) belongs to the main
+          // turn that ended last: an agent's row shows no dollars. A running
+          // turn's own growth waits for its row.
+          const last = s.isRunning ? -1 : s.turns.findLastIndex(t => !t.agent)
+          if (last < 0) return { ...s, usd: total, pending: (s.pending ?? 0) + delta }
+          return { ...s, usd: total, turns: s.turns.map((t, i) => (i === last ? { ...t, usd: t.usd + delta } : t)) }
+        })
       })
     return next(e)
   })
