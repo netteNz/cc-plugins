@@ -56,7 +56,10 @@ export const lookOf = (options: PluginOptions) => {
     ink: palettes[contrast] as Palette,
     // Left out rather than undefined: the engine's own width and ground stand.
     seat: {
-      ...(typeof width === 'number' && width >= 24 ? { columns: Math.floor(width) } : {}),
+      // Clamped here: a manifest `min` or `max` would stop the whole module.
+      ...(typeof width === 'number' && Number.isFinite(width) && width > 0
+        ? { columns: Math.min(200, Math.max(24, Math.floor(width))) }
+        : {}),
       ...(ground ? { backgroundColor: ground } : {}),
     },
   }

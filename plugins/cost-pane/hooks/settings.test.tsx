@@ -40,6 +40,22 @@ describe('placement', () => {
     expect(opened[0].columns).toBe(40)
   })
 
+  // A manifest `min` or `max` would stop the whole module over such a value.
+  for (const [width, columns] of [[10, 24], [23.9, 24], [40.7, 40], [500, 200]] as const)
+    test(`a width of ${width} is brought into range`, { options: { width } }, async ($, on) => {
+      const { opened } = engine(on)
+      await boot($)
+      expect(opened[0].columns).toBe(columns)
+    })
+
+  for (const width of [0, -5])
+    test(`a width of ${width} is left to the engine`, { options: { width } }, async ($, on) => {
+      const { opened } = engine(on)
+      await boot($)
+      expect(opened).toHaveLength(1)
+      expect(opened[0].columns).toBe(undefined)
+    })
+
   test('band: one line, no pane', { options: { placement: 'band' } }, async ($, on) => {
     const { opened, closed } = engine(on)
     await boot($)

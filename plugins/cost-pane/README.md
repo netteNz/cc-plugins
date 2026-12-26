@@ -24,7 +24,9 @@ In `/config`:
 | Placement | `side`: docked pane. `band`: one line above the prompt. `off`: only when you run `/cost-pane` | `side` |
 | Text contrast | `soft`: greys only. `normal`: theme colors. `high`: full-strength text | `high` |
 | Pane background | `clear`: no fill. `theme`: Claude Code's pane color. `solid`: a painted block | `clear` |
-| Side pane width | Columns, 24 or more. A width you dragged by hand wins | Claude Code decides |
+| Side pane width | Columns, 24 to 200; a number outside that is brought into range. A width you dragged by hand wins | Claude Code decides |
+
+Write the width in `settings.json` as a number: `40`, not `"40"`. Claude Code refuses text there, and then none of the plugin loads.
 
 Claude Code chooses which side the pane docks on. A terminal pane cannot be partly transparent: with `clear`, the terminal's own background shows, so lower your terminal's opacity for a see-through pane.
 
