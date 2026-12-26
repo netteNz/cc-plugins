@@ -1,12 +1,16 @@
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number }
 // `agent`: the subagent type, absent on a main-thread turn.
 export type TurnCost = { usd: number; model: string; tokens: number; agent?: string }
-// `pending`: ledger growth since the running main turn began.
+export type ModelStat = { requests: number; tools: number; tokens: number }
+// Kept with the conversation, so a resume brings it back.
+// `pending`: ledger growth no main turn's row holds yet.
+// `counted`: tokens already added from the steps of turns still open, by turn id.
 export type CostState = {
   usd: number
   tokens: Tokens
   turns: TurnCost[]
-  startedAt: number
+  models: Record<string, ModelStat>
+  counted: Record<string, Tokens>
   isRunning?: boolean
   pending?: number
 }
@@ -23,17 +27,19 @@ export type Loop = {
   tools?: number
   tokens?: number
 }
-export type ModelStat = { requests: number; tools: number; tokens: number }
 // `loop` keys ActivityState.loops: the first request may beat the spawn's record,
 // so its name and asked model are looked up when drawn.
 export type ModelChange = { loop: string; from?: string; to: string }
 export type ToolRow = { id: string; tool: string; loop: string; model: string; status: 'runs' | 'done' | 'fail' }
+// This process's own. `since`: when and at what total its count began; absent
+// until settled. `staleAt`: the cost value's version when its conversation ended.
 export type ActivityState = {
   loops: Record<string, Loop>
-  models: Record<string, ModelStat>
   changes: ModelChange[]
   calls: ToolRow[]
   callCount: number
+  since?: { at: number; usd: number }
+  staleAt?: number
 }
 
 declare module 'claude-code' {

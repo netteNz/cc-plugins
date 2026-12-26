@@ -1,20 +1,51 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 
-import type { ActivityState, CostState, ModelStat } from '../types'
+import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
+import { landing } from './kept'
 
 const PANE = 'cost-pane'
 const TITLE = 'Session cost'
-const empty: CostState = {
-  usd: 0,
-  tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  turns: [],
-  startedAt: 0,
-}
-const cost = atom({ plugin: 'cost-pane', key: 'cost' } as const, empty, { shape: 'cost-1' })
+const none: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+const empty: CostState = { usd: 0, tokens: none, turns: [], models: {}, counted: {} }
+const costRef = { plugin: 'cost-pane', key: 'cost' } as const
+const cost = atom(costRef, empty, { shape: 'cost-2' })
 
-const idle: ActivityState = { loops: {}, models: {}, changes: [], calls: [], callCount: 0 }
-const activity = atom({ plugin: 'cost-pane', key: 'activity' } as const, idle, { shape: 'activity-1' })
+const idle: ActivityState = { loops: {}, changes: [], calls: [], callCount: 0 }
+const activity = atom({ plugin: 'cost-pane', key: 'activity' } as const, idle, { shape: 'activity-2' })
+
+// Every cost write goes through here: one without `lasts` would stop a resume
+// from bringing the value back.
+const keep = ($: EngineInterface, change: (s: CostState) => CostState) =>
+  update($, cost, change, { lasts: 'transcript' })
+
+const tokensOf = (u: ModelUsage): Tokens => ({
+  input: u.input_tokens,
+  output: u.output_tokens,
+  cacheRead: u.cache_read_input_tokens,
+  cacheWrite: u.cache_creation_input_tokens,
+})
+const merge = (a: Tokens, b: Tokens, fn: (x: number, y: number) => number): Tokens => ({
+  input: fn(a.input, b.input),
+  output: fn(a.output, b.output),
+  cacheRead: fn(a.cacheRead, b.cacheRead),
+  cacheWrite: fn(a.cacheWrite, b.cacheWrite),
+})
+const add = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => x + y)
+const lessen = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => Math.max(0, x - y))
+const sum = (k: Tokens) => k.input + k.output + k.cacheRead + k.cacheWrite
+
+// Starts this process's count, once: takes the ledger's total as the base, and
+// drops a cost value left over from a conversation that ended (`staleAt`).
+const settle = async ($: EngineInterface, total?: number) => {
+  const { since, staleAt } = await read($, activity)
+  if (since) return
+  const usd = total ?? (await $.session.usage()).cost?.usd ?? 0
+  const isStale = (await $.state.get(costRef)).version === staleAt
+  await keep($, s => ({ ...(isStale ? empty : s), usd }))
+  const at = await $.clock.now()
+  await update($, activity, s => (s.since ? s : { ...s, since: { at, usd }, staleAt: undefined }))
+}
 
 const MAIN = 'main'
 const short = (m: string) => m.replace(/^claude-/, '')
@@ -29,6 +60,15 @@ const bump = (models: Record<string, ModelStat>, model: string, by: Partial<Mode
     },
   }
 }
+const MAX_LOOPS = 60
+// Drops the oldest finished agents; main and running ones always stay.
+const prune = (loops: Record<string, Loop>) => {
+  const entries = Object.entries(loops)
+  const extra = entries.length - MAX_LOOPS
+  if (extra <= 0) return loops
+  const old = new Set(entries.filter(([id, l]) => id !== MAIN && l.status !== 'runs').slice(0, extra).map(([id]) => id))
+  return Object.fromEntries(entries.filter(([id]) => !old.has(id)))
+}
 // Whether the model that answered is the one the Agent call asked for;
 // undefined when the call named none.
 const isAsAsked = (asked: string | undefined, ran: string) =>
@@ -38,11 +78,23 @@ const usd = (n: number) => (n >= 100 ? `$${n.toFixed(2)}` : n >= 1 ? `$${n.toFix
 const num = (n: number) =>
   n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
 
+// What was burnt since this process (or the last /clear) began, not since a
+// resumed session's first launch, days ago perhaps.
+const paceOf = async ($: EngineInterface, s: CostState, a: ActivityState) => {
+  if (!a.since) return undefined
+  const mins = Math.max(1, ((await $.clock.now()) - a.since.at) / 60000)
+  return { mins, perHour: (Math.max(0, s.usd - a.since.usd) / mins) * 60 }
+}
+// The cost value, or an empty one while it is still the ended conversation's.
+const costNow = async ($: EngineInterface, a: ActivityState) => {
+  const s = await read($, cost)
+  return a.staleAt !== undefined && (await $.state.get(costRef)).version === a.staleAt ? empty : s
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane' })
-    const u = await $.session.usage()
-    await update($, cost, s => ({ ...s, usd: u.cost?.usd ?? s.usd, startedAt: u.startedAt }))
+    await settle($)
     void $.ui.open({ id: PANE, title: TITLE })
     return next(e)
   })
@@ -52,28 +104,51 @@ export const register: Register = on => {
     return { text: 'Session cost pane opened.' }
   })
 
+  // /clear and /resume swap the conversation with no session.start. The cost value
+  // is only marked here: a write now could reach the ended conversation's copy.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      const { version } = await $.state.get(costRef)
+      await update($, activity, () => ({ ...idle, staleAt: version }))
+    }
+    return next(e)
+  })
+
+  on('state.set', { plugin: 'cost-pane', key: 'cost' }, async ($, e, next) => {
+    const isLive = (await read($, activity)).since !== undefined
+    return next({ ...e, value: landing(e, next.origin.plugin, isLive) })
+  })
+
   // Engine-pushed ledger total: same figure as /cost.
   on('session.measure', async ($, e, next) => {
     if (e.cost) {
       const total = e.cost.usd
-      await update($, cost, s => {
-        const delta = total - s.usd
-        // A main turn gets its row only when it ends: hold its growth until then.
-        if (s.isRunning) return { ...s, usd: total, pending: (s.pending ?? 0) + Math.max(0, delta) }
-        const turns = s.turns.slice()
-        const last = turns[turns.length - 1]
-        // Between turns, late growth belongs to the turn that just ended.
-        if (last && delta > 0) turns[turns.length - 1] = { ...last, usd: last.usd + delta }
-        return { ...s, usd: total, turns }
-      })
+      if (!(await read($, activity)).since) await settle($, total)
+      else if (total < (await read($, cost)).usd) {
+        // The ledger only grows, so a smaller total is a new one.
+        const at = await $.clock.now()
+        await keep($, s => ({ ...empty, usd: total, pending: total, isRunning: s.isRunning }))
+        await update($, activity, () => ({ ...idle, since: { at, usd: 0 } }))
+      } else
+        await keep($, s => {
+          const delta = Math.max(0, total - s.usd)
+          // Between turns, late growth (a background agent's) belongs to the main
+          // turn that ended last: an agent's row shows no dollars. A running
+          // turn's own growth waits for its row.
+          const last = s.isRunning ? -1 : s.turns.findLastIndex(t => !t.agent)
+          if (last < 0) return { ...s, usd: total, pending: (s.pending ?? 0) + delta }
+          return { ...s, usd: total, turns: s.turns.map((t, i) => (i === last ? { ...t, usd: t.usd + delta } : t)) }
+        })
     }
     return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
     const id = e.agentId
-    if (id === undefined) await update($, cost, s => ({ ...s, isRunning: true }))
-    else {
+    if (id === undefined) {
+      await settle($)
+      await keep($, s => ({ ...s, isRunning: true }))
+    } else {
       const startedAt = await $.clock.now()
       await update($, activity, s => ({
         ...s,
@@ -97,13 +172,21 @@ export const register: Register = on => {
     const u = r.usage
     if (u) {
       const key = e.agentId ?? MAIN
-      const t = u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+      const used = tokensOf(u)
+      const t = sum(used)
+      // Counted here, not when the turn completes: totals move while it runs, and
+      // an interrupted turn, which reports no usage, keeps what it used.
+      await keep($, s => ({
+        ...s,
+        tokens: add(s.tokens, used),
+        counted: { ...s.counted, [e.turnId]: add(s.counted[e.turnId] ?? none, used) },
+        models: bump(s.models, u.model, { requests: 1, tokens: t, tools: made.size }),
+      }))
       await update($, activity, s => {
         const loop = s.loops[key] ?? { type: e.agentId ? 'agent' : MAIN }
         return {
           ...s,
           loops: { ...s.loops, [key]: { ...loop, model: u.model, tokens: (loop.tokens ?? 0) + t, tools: (loop.tools ?? 0) + made.size } },
-          models: bump(s.models, u.model, { requests: 1, tokens: t, tools: made.size }),
           calls: s.calls.map(c => (made.has(c.id) ? { ...c, model: u.model } : c)),
           changes:
             loop.model === u.model
@@ -163,39 +246,37 @@ export const register: Register = on => {
         const loop = s.loops[id]
         if (!loop) return s
         const status = e.reason === 'answer' ? ('done' as const) : ('fail' as const)
-        return { ...s, loops: { ...s.loops, [id]: { ...loop, status, ms: e.durationMs } } }
+        return { ...s, loops: prune({ ...s.loops, [id]: { ...loop, status, ms: e.durationMs } }) }
       })
     const agent = e.agentId === undefined ? undefined : ((await read($, activity)).loops[e.agentId]?.type ?? 'agent')
-    const t = u ? u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens : 0
-    await update($, cost, s => ({
-      ...s,
-      ...(isMain ? { isRunning: false, pending: 0 } : {}),
-      tokens: u
-        ? {
-            input: s.tokens.input + u.input_tokens,
-            output: s.tokens.output + u.output_tokens,
-            cacheRead: s.tokens.cacheRead + u.cache_read_input_tokens,
-            cacheWrite: s.tokens.cacheWrite + u.cache_creation_input_tokens,
-          }
-        : s.tokens,
-      // An interrupted turn reports no usage, yet may have cost something.
-      turns:
-        u || (isMain && s.pending)
-          ? [...s.turns, { usd: isMain ? (s.pending ?? 0) : 0, model: u?.model ?? 'interrupted', tokens: t, agent }].slice(-50)
-          : s.turns,
-    }))
+    await keep($, s => {
+      const { [e.turnId]: seen = none, ...counted } = s.counted
+      // Some runs' steps reach no hook: add what the turn reports beyond them.
+      const rest = u ? lessen(tokensOf(u), seen) : none
+      const used = add(seen, rest)
+      const usd = isMain ? (s.pending ?? 0) : 0
+      return {
+        ...s,
+        ...(isMain ? { isRunning: false, pending: 0 } : {}),
+        counted,
+        tokens: add(s.tokens, rest),
+        turns:
+          u || usd > 0 || sum(used) > 0
+            ? [...s.turns, { usd, model: u?.model ?? 'interrupted', tokens: sum(used), agent }].slice(-50)
+            : s.turns,
+      }
+    })
     return r
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const s = await read($, cost)
-    const k = s.tokens
-    const total = k.input + k.output + k.cacheRead + k.cacheWrite
-    const mins = s.startedAt ? Math.max(1, ((await $.clock.now()) - s.startedAt) / 60000) : 0
     const a = await read($, activity)
+    const s = await costNow($, a)
+    const k = s.tokens
+    const pace = await paceOf($, s, a)
     // First-seen order, so rows hold still while counts move.
-    const models = Object.entries(a.models).slice(0, 4)
+    const models = Object.entries(s.models).slice(0, 4)
     // Agents stay listed after they report back: running first, then newest.
     const agents = Object.entries(a.loops).filter(([id]) => id !== MAIN).map(([, l]) => l).reverse()
     const shown = [...agents.filter(l => l.status === 'runs'), ...agents.filter(l => l.status !== 'runs')].slice(0, 8)
@@ -228,9 +309,9 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text dimColor>Burnt this session</Text>
         <Text bold color="yellow">{usd(s.usd)}</Text>
-        {mins > 0 && <Text dimColor>{usd((s.usd / mins) * 60)}/h · {Math.round(mins)} min</Text>}
+        {pace && <Text dimColor>{usd(pace.perHour)}/h · {Math.round(pace.mins)} min</Text>}
         <Text> </Text>
-        <Text bold>Tokens (main + agents) {num(total)}</Text>
+        <Text bold>Tokens (main + agents) {num(sum(k))}</Text>
         <Text>  in      {num(k.input)}</Text>
         <Text>  out     {num(k.output)}</Text>
         <Text>  cache r {num(k.cacheRead)}</Text>
