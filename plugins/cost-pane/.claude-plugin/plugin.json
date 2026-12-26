@@ -43,9 +43,7 @@
     "width": {
       "type": "number",
       "title": "Side pane width",
-      "description": "Columns, 24 or more. Empty: Claude Code decides. A width you dragged by hand wins",
-      "min": 24,
-      "max": 200
+      "description": "Columns, 24 to 200. Empty or 0: Claude Code decides. A width you dragged by hand wins"
     }
   }
 }
