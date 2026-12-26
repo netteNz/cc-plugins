@@ -343,3 +343,63 @@ test('after /resume the ledger\'s total is still where the count starts', async 
   expect(await text(ui, /runs Explore/)).toBeDefined()
   await ui.unmount()
 })
+
+// Claude Code empties a plugin's state once `session.end` has run for a /clear,
+// writes made in that hook included, and versions start over. The kit does not:
+// this store stands in for the engine's, and `swap` does what it does.
+const swappable = (on: any) => {
+  let all = new Map<string, { value: unknown; version: number }>()
+  on('state.get', { plugin: 'cost-pane' } as any, (_: any, e: any) => ({ value: all.get(e.key) ?? { value: undefined, version: 0 } }))
+  on('state.set', { plugin: 'cost-pane' } as any, (_: any, e: any) => {
+    const version = all.get(e.key)?.version ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    all.set(e.key, { value: e.value, version: version + 1 })
+    return { value: { isSet: true, version: version + 1 } }
+  })
+  return {
+    swap: (back?: unknown) => {
+      all = new Map(back === undefined ? [] : [['cost', { value: { shape: 'cost-2', value: back }, version: 1 }]])
+    },
+  }
+}
+
+test('a running agent is handed over though /clear empties the state', async ($, on) => {
+  const { ledger, clock } = engine(on)
+  stepper(on)
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a1' }))
+  const state = swappable(on)
+  await endedMidAgent($, ledger)
+  state.swap()
+  await measure($, ledger, 0.25)
+  await step($, 'a', 'a1')
+  await done($, 'a', { agentId: 'a1', usage: usage('claude-ag', 1000) })
+  await clock.advance(HOUR)
+  await start($, 't1'); await measure($, ledger, 1); await done($, 't1', { usage: usage('claude-m1') })
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /done Explore · asked sonnet/)).toBeDefined()
+  // 1000 of the agent's 2000 came before /clear; the turn after adds 2.
+  expect(await text(ui, /^\(agent\).*Explore/)).toMatch(/ 1\.0k /)
+  expect(await text(ui, /^Tokens/)).toMatch(/ 1\.0k$/)
+  expect(await text(ui, /\/h/)).toBe('$1.000/h · 60 min')
+  expect(await text(ui, /^\$1\.000 .*m1/)).toBeDefined()
+  expect(await text(ui, /m0/)).toBe(undefined)
+  await ui.unmount()
+})
+
+test('a resumed value at the version the ended one stood at is not taken for it', async ($, on) => {
+  const { ledger } = engine(on)
+  const state = swappable(on)
+  // Opened, then resumed at once: the count's one write is version 1.
+  await boot($)
+  await end($, 'resume')
+  state.swap({
+    usd: 7, tokens: { input: 2000, output: 2000, cacheRead: 0, cacheWrite: 0 },
+    turns: [{ usd: 7, model: 'claude-old', tokens: 4000 }], models: {}, counted: {},
+  })
+  ledger.usd = 7
+  await start($, 't1')
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$7\.000 .*old/)).toBeDefined()
+  expect(await text(ui, /^Tokens/)).toMatch(/ 4\.0k$/)
+  await ui.unmount()
+})

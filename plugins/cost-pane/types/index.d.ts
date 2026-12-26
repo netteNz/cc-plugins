@@ -35,7 +35,8 @@ export type ToolRow = { id: string; tool: string; loop: string; model: string; s
 // until settled. `staleAt`: the cost value's version when its conversation ended.
 // `held`: changes to the cost value that wait for the count to begin.
 // `cleared`: when /clear restarted the ledger, until settled. `carried`: what
-// turns still open had spent when their conversation ended, by turn id.
+// turns still open had spent when their conversation ended, by turn id. `ended`:
+// how many conversations ended before this one, absent once the state is emptied.
 export type ActivityState = {
   loops: Record<string, Loop>
   changes: ModelChange[]
@@ -46,6 +47,7 @@ export type ActivityState = {
   held?: CostState
   cleared?: number
   carried?: Record<string, Tokens>
+  ended?: number
 }
 
 declare module 'claude-code' {
