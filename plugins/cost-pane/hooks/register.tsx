@@ -422,27 +422,33 @@ export const register: Register = (on, options) => {
     const k = s.tokens
     const pace = await paceOf($, s, a)
     // First-seen order, so rows hold still while counts move.
-    const models = Object.entries(s.models).slice(0, 4)
+    const everyModel = Object.entries(s.models)
+    const models = everyModel.slice(0, 6)
+    const otherModels = everyModel.slice(6)
     // Agents stay listed after they report back: running first, then newest.
     const agents = Object.entries(a.loops).filter(([id]) => id !== MAIN).map(([, l]) => l).reverse()
     const shown = [...agents.filter(l => l.status === 'runs'), ...agents.filter(l => l.status !== 'runs')].slice(0, 8)
+    const moreAgents = agents.length - shown.length
     const shownModels = new Set(models.map(([m]) => m))
     const loose = shown.filter(l => !l.model || !shownModels.has(l.model))
     // A subagent's first model is on its own row: only real switches here.
     const changes = a.changes.filter(c => c.from).slice(-4).reverse()
     const calls = a.calls.slice(-5).reverse()
     // 13 fixed lines, then each new section's heading, rows (one if empty) and gap.
-    const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + Math.max(1, changes.length) + Math.max(1, calls.length)
+    const counts = [otherModels.length, loose.length, moreAgents].filter(n => n > 0).length
+    const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + counts + Math.max(1, changes.length) + Math.max(1, calls.length)
     const room = Math.max(3, (e.viewport?.rows ?? 24) - used)
     const fit = fitTo(Math.max(10, e.props.bodyColumns))
-    const agentRow = (l: (typeof shown)[number]) => {
+    const more = (n: number, what: string) => `+${n} more ${what}${n === 1 ? '' : 's'}`
+    // `named`: a row under no model says itself which one answered.
+    const agentRow = (l: (typeof shown)[number], named = false) => {
       const ok = l.model ? isAsAsked(l.asked, l.model) : undefined
       const status = l.status ?? 'done'
       const asked = l.asked ? ` · asked ${short(l.asked)}${ok === undefined ? '' : ok ? ' ✓' : ' ✗'}` : ''
       const secs = status !== 'runs' && l.ms !== undefined ? ` · ${Math.round(l.ms / 1000)}s` : ''
       return (
         <Box flexDirection="column">
-          <Text {...ink[ok === false ? 'fail' : status]}>{fit(`  ${status} ${l.type}${asked}${l.model ? '' : ' · no answer yet'}`)}</Text>
+          <Text {...ink[ok === false ? 'fail' : status]}>{fit(`  ${status} ${l.type}${asked}${named && l.model ? ` · ${short(l.model)}` : ''}${l.model ? '' : ' · no answer yet'}`)}</Text>
           <Text {...ink.faint}>{fit(`       ${l.tokens === undefined ? (status === 'runs' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
         </Box>
       )
@@ -466,10 +472,15 @@ export const register: Register = (on, options) => {
         {models.map(([m, st]) => (
           <Box flexDirection="column">
             <Text {...ink.model}>{fit(`${short(m)} ${st.requests} req ${st.tools} tools ${num(st.tokens)}`)}</Text>
-            {shown.filter(l => l.model === m).map(agentRow)}
+            {shown.filter(l => l.model === m).map(l => agentRow(l))}
           </Box>
         ))}
-        {loose.map(agentRow)}
+        {otherModels.length > 0 && (
+          <Text {...ink.faint}>{fit(`${more(otherModels.length, 'model')} · ${num(otherModels.reduce((n, [, st]) => n + st.tokens, 0))} tok`)}</Text>
+        )}
+        {loose.length > 0 && <Text {...ink.faint}>Other agents</Text>}
+        {loose.map(l => agentRow(l, true))}
+        {moreAgents > 0 && <Text {...ink.faint}>{more(moreAgents, 'agent')}</Text>}
         <Text> </Text>
         <Text {...ink.heading}>Model changes</Text>
         {changes.length === 0 && <Text {...ink.faint}>None yet.</Text>}
