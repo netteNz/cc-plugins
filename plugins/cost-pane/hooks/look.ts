@@ -40,10 +40,10 @@ const palettes = {
 
 const PLACEMENTS = ['side', 'band', 'off'] as const
 const CONTRASTS = ['soft', 'normal', 'high'] as const
-const BACKGROUNDS = ['clear', 'theme', 'solid'] as const
+const BACKGROUNDS = ['clear', 'default', 'solid'] as const
 // A cell is filled or not: a terminal takes no alpha. `clear` fills nothing, so a
-// see-through terminal window shows through the pane; `theme` asks for no color.
-const grounds = { clear: 'transparent', theme: undefined, solid: 'userMessageBackground' } as const
+// see-through terminal window shows through the pane; `default` asks for no color.
+const grounds = { clear: 'transparent', default: undefined, solid: 'userMessageBackground' } as const
 const pick = <T extends string>(value: unknown, all: readonly T[], otherwise: T): T =>
   all.find(one => one === value) ?? otherwise
 

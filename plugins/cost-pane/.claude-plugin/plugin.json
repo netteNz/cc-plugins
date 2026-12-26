@@ -21,7 +21,7 @@
     "contrast": {
       "type": "string",
       "title": "Text contrast",
-      "description": "soft: greys only. normal: theme colors. high: full-strength text",
+      "description": "soft: greys only. normal: colored accents. high: full-strength text",
       "options": [
         "soft",
         "normal",
@@ -32,10 +32,10 @@
     "background": {
       "type": "string",
       "title": "Pane background",
-      "description": "clear: no fill, the terminal's own background (and its opacity) shows through. theme: Claude Code's pane color. solid: a painted block",
+      "description": "clear: no fill, the terminal's own background (and its opacity) shows through. default: Claude Code's own pane color. solid: a painted block. The pane only, never the band",
       "options": [
         "clear",
-        "theme",
+        "default",
         "solid"
       ],
       "default": "clear"
@@ -43,7 +43,7 @@
     "width": {
       "type": "number",
       "title": "Side pane width",
-      "description": "Columns, 24 to 200. Empty or 0: Claude Code decides. A width you dragged by hand wins"
+      "description": "Columns, 24 to 200, of the docked side pane only, never the band. Empty or 0: Claude Code decides. A width you dragged by hand wins"
     }
   }
 }
