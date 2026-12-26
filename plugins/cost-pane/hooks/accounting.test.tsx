@@ -55,15 +55,45 @@ test('/clear drops the ended conversation at once, and the next turn starts from
   await ui.unmount()
 })
 
-test('a ledger that shrinks is taken as a new one', async ($, on) => {
-  const { ledger } = engine(on)
+// /clear, /resume and a new process are told by `session.end`: a smaller total
+// within a conversation is a correction, not a new ledger.
+test('a dip in the total follows /cost and keeps the history', async ($, on) => {
+  const { ledger, clock } = engine(on)
   await boot($)
   await start($, 't0'); await measure($, ledger, 5); await done($, 't0', { usage: usage('claude-m0') })
-  await measure($, ledger, 0)
-  await start($, 't1'); await measure($, ledger, 0.5); await done($, 't1', { usage: usage('claude-m1') })
+  await clock.advance(HOUR)
+  await measure($, ledger, 4)
   const ui = await $.ui.mount(PANE as any)
-  expect(await text(ui, /m0/)).toBe(undefined)
+  expect(await text(ui, /^\$4\.000$/)).toBeDefined()
+  expect(await text(ui, /^\$5\.000 .*m0/)).toBeDefined()
+  expect(await text(ui, /^Tokens/)).toMatch(/ 2$/)
+  expect(await text(ui, /\/h/)).toBe('$4.000/h · 60 min')
+  // Only the growth from the new total is the next turn's.
+  await start($, 't1'); await measure($, ledger, 4.5); await done($, 't1', { usage: usage('claude-m1') })
   expect(await text(ui, /^\$0\.5000 .*m1/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('a dip takes what waits for a row down with it', async ($, on) => {
+  const { ledger } = engine(on)
+  await boot($)
+  await measure($, ledger, 3)
+  await measure($, ledger, 1)
+  await start($, 't0'); await done($, 't0', { usage: usage('claude-m0') })
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$1\.000 .*m0/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('a total that is no amount is ignored', async ($, on) => {
+  const { ledger } = engine(on)
+  await boot($)
+  await start($, 't0'); await measure($, ledger, 5)
+  for (const usd of [-1, Number.NaN, Number.POSITIVE_INFINITY]) await measure($, ledger, usd)
+  await done($, 't0', { usage: usage('claude-m0') })
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^\$5\.000$/)).toBeDefined()
+  expect(await text(ui, /^\$5\.000 .*m0/)).toBeDefined()
   await ui.unmount()
 })
 
