@@ -49,6 +49,16 @@ const bump = (models: Record<string, ModelStat>, model: string, by: Partial<Mode
     },
   }
 }
+// Agents still at work go on into the next conversation, counted from zero there.
+const carryOn = (loops: Record<string, Loop>): Record<string, Loop> =>
+  Object.fromEntries(
+    Object.entries(loops)
+      .filter(([id, l]) => id !== MAIN && l.status !== 'done' && l.status !== 'fail')
+      .map(([id, { type, asked, task, model, status, tokens }]) => [
+        id,
+        { type, asked, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
+      ]),
+  )
 // What was heard before the count began, folded into what the count starts from.
 const fold = (base: CostState, held: CostState = empty): CostState => {
   const counted = { ...base.counted }
@@ -85,14 +95,21 @@ const isAmount = (n: unknown): n is number => typeof n === 'number' && Number.is
 // a cost value left over from a conversation that ended (`staleAt`), and adds
 // what was held meanwhile.
 const settle = async ($: EngineInterface, total?: number) => {
-  const { since, staleAt, held } = await read($, activity)
+  const { since, staleAt, held, cleared } = await read($, activity)
   if (since) return
   const heard = total ?? (await $.session.usage()).cost?.usd
   const usd = isAmount(heard) ? heard : 0
   const isStale = (await $.state.get(costRef)).version === staleAt
-  await keep($, s => ({ ...fold(isStale ? empty : s, held), usd }))
-  const at = await $.clock.now()
-  await update($, activity, s => (s.since ? s : { ...s, since: { at, usd }, staleAt: undefined, held: undefined }))
+  // After /clear the ledger began again at $0: what it holds already was spent
+  // since, and waits for a main turn's row.
+  await keep($, s => {
+    const all = fold(isStale ? empty : s, held)
+    return { ...all, usd, ...(cleared === undefined ? {} : { pending: (all.pending ?? 0) + usd }) }
+  })
+  const began = cleared === undefined ? { at: await $.clock.now(), usd } : { at: cleared, usd: 0 }
+  await update($, activity, s =>
+    s.since ? s : { ...s, since: began, staleAt: undefined, held: undefined, cleared: undefined },
+  )
 }
 
 // A change to the cost value. Until the count has begun it is held aside: a
@@ -167,8 +184,12 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
       await inTurn($, async () => {
+        const a = await read($, activity)
+        const carried = { ...a.carried }
+        for (const [turn, k] of Object.entries((await costNow($, a)).counted)) carried[turn] = add(carried[turn] ?? none, k)
         const { version } = await $.state.get(costRef)
-        await update($, activity, () => ({ ...idle, staleAt: version }))
+        const cleared = e.reason === 'clear' ? await $.clock.now() : undefined
+        await update($, activity, now => ({ ...idle, loops: carryOn(now.loops), carried, staleAt: version, cleared }))
       })
     }
     return next(e)
@@ -314,11 +335,13 @@ export const register: Register = (on, options) => {
         return { ...s, loops: prune({ ...s.loops, [id]: { ...loop, status, ms: e.durationMs } }) }
       })
     const agent = e.agentId === undefined ? undefined : ((await read($, activity)).loops[e.agentId]?.type ?? 'agent')
-    await inTurn($, () =>
-      record($, s => {
+    await inTurn($, async () => {
+      // What this turn spent in a conversation since ended: no part of this one.
+      const before = (await read($, activity)).carried?.[e.turnId]
+      await record($, s => {
         const { [e.turnId]: seen = none, ...counted } = s.counted
         // Some runs' steps reach no hook: add what the turn reports beyond them.
-        const rest = u ? lessen(tokensOf(u), seen) : none
+        const rest = u ? lessen(tokensOf(u), add(before ?? none, seen)) : none
         const used = add(seen, rest)
         const usd = isMain ? (s.pending ?? 0) : 0
         return {
@@ -327,12 +350,17 @@ export const register: Register = (on, options) => {
           counted,
           tokens: add(s.tokens, rest),
           turns:
-            u || usd > 0 || sum(used) > 0
+            (u && !before) || usd > 0 || sum(used) > 0
               ? [...s.turns, { usd, model: u?.model ?? 'interrupted', tokens: sum(used), agent }].slice(-50)
               : s.turns,
         }
-      }),
-    )
+      })
+      if (before)
+        await update($, activity, a => {
+          const { [e.turnId]: _, ...carried } = a.carried ?? {}
+          return { ...a, carried }
+        })
+    })
     return r
   })
 
