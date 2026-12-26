@@ -60,6 +60,20 @@ const carryOn = (loops: Record<string, Loop>): Record<string, Loop> =>
         { type, asked, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
       ]),
   )
+// What `session.end` leaves the next conversation. Claude Code empties the state
+// once that hook has run for a /clear, its own writes included, so this module
+// remembers it too: `ended` in the state tells whether it is still there.
+type Handover = Pick<ActivityState, 'loops' | 'carried' | 'cleared'> & { ended: number }
+let handover: Handover | undefined
+// Without `staleAt`: an emptied state holds no ended conversation, and its
+// versions start over, so an old one could match a resumed value's.
+const takeUp = (a: ActivityState): ActivityState =>
+  !handover || a.ended === handover.ended
+    ? a
+    : { ...a, ...handover, loops: { ...handover.loops, ...a.loops } }
+// Every write of the activity goes through here, and so meets the handover.
+const alter = ($: EngineInterface, fn: (a: ActivityState) => ActivityState) => update($, activity, a => fn(takeUp(a)))
+
 // What was heard before the count began, folded into what the count starts from.
 const fold = (base: CostState, held: CostState = empty): CostState => {
   const counted = { ...base.counted }
@@ -82,7 +96,7 @@ const fold = (base: CostState, held: CostState = empty): CostState => {
 let tail: Promise<unknown> = Promise.resolve()
 const inTurn = <T,>($: EngineInterface, job: () => Promise<T>) => {
   const run = tail.then(async () => {
-    await update($, activity, a => a)
+    await alter($, a => a)
     return job()
   })
   tail = run.catch(() => {})
@@ -105,7 +119,7 @@ const settle = async ($: EngineInterface, total?: number) => {
     return { ...all, usd, ...(cleared === undefined ? {} : { pending: (all.pending ?? 0) + usd }) }
   })
   const began = cleared === undefined ? { at: await $.clock.now(), usd } : { at: cleared, usd: 0 }
-  await update($, activity, s =>
+  await alter($, s =>
     s.since ? s : { ...s, since: began, staleAt: undefined, held: undefined, cleared: undefined },
   )
 }
@@ -115,7 +129,7 @@ const settle = async ($: EngineInterface, total?: number) => {
 // bringing back its own.
 const record = async ($: EngineInterface, change: (s: CostState) => CostState) => {
   if ((await read($, activity)).since) await keep($, change)
-  else await update($, activity, a => ({ ...a, held: change(a.held ?? empty) }))
+  else await alter($, a => ({ ...a, held: change(a.held ?? empty) }))
 }
 const MAX_LOOPS = 60
 // Drops the oldest finished agents; main and running ones always stay.
@@ -179,6 +193,7 @@ export const register: Register = (on, options) => {
 
   // /clear and /resume swap the conversation with no session.start. The cost value
   // is only marked here: a write now could reach the ended conversation's copy.
+  // What must outlast the state goes in `handover` as well.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
       await inTurn($, async () => {
@@ -187,7 +202,12 @@ export const register: Register = (on, options) => {
         for (const [turn, k] of Object.entries((await costNow($, a)).counted)) carried[turn] = add(carried[turn] ?? none, k)
         const { version } = await $.state.get(costRef)
         const cleared = e.reason === 'clear' ? await $.clock.now() : undefined
-        await update($, activity, now => ({ ...idle, loops: carryOn(now.loops), carried, staleAt: version, cleared }))
+        let left = handover
+        await alter($, now => {
+          left = { loops: carryOn(now.loops), carried, cleared, ended: (now.ended ?? 0) + 1 }
+          return { ...idle, ...left, staleAt: version }
+        })
+        handover = left
       })
     }
     return next(e)
@@ -206,7 +226,7 @@ export const register: Register = (on, options) => {
         const { since } = await read($, activity)
         if (!since) return settle($, total)
         // The pace counts from no higher than the total stands.
-        if (total < since.usd) await update($, activity, a => ({ ...a, since: { ...since, usd: total } }))
+        if (total < since.usd) await alter($, a => ({ ...a, since: { ...since, usd: total } }))
         await keep($, s => {
           // /clear, /resume and a new process restart the ledger, and are told by
           // `session.end`: a dip here keeps the history and follows /cost.
@@ -232,7 +252,7 @@ export const register: Register = (on, options) => {
       })
     } else {
       const startedAt = await $.clock.now()
-      await update($, activity, s => ({
+      await alter($, s => ({
         ...s,
         loops: { ...s.loops, [id]: { ...(s.loops[id] ?? { type: 'agent' }), status: 'runs' as const, startedAt } },
       }))
@@ -267,7 +287,7 @@ export const register: Register = (on, options) => {
           models: bump(s.models, answered, { requests: 1, tokens: t, tools: made.size }),
         })),
       )
-      await update($, activity, s => {
+      await alter($, s => {
         const loop = s.loops[key] ?? { type: e.agentId ? 'agent' : MAIN }
         return {
           ...s,
@@ -287,7 +307,7 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     const id = r.agentId
     if (id !== undefined)
-      await update($, activity, s => ({
+      await alter($, s => ({
         ...s,
         // Keep a model already seen: the first request may beat this write.
         loops: {
@@ -306,7 +326,7 @@ export const register: Register = (on, options) => {
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id
     const tool = label(e.tool)
-    await update($, activity, s => {
+    await alter($, s => {
       const loop = s.loops[e.agentId ?? MAIN]
       const model = loop?.model
       return {
@@ -319,7 +339,7 @@ export const register: Register = (on, options) => {
       }
     })
     const settle = (status: 'done' | 'fail') =>
-      update($, activity, s => ({ ...s, calls: s.calls.map(c => (c.id === id ? { ...c, status } : c)) }))
+      alter($, s => ({ ...s, calls: s.calls.map(c => (c.id === id ? { ...c, status } : c)) }))
     try {
       const r = await next(e)
       await settle(r.deny !== undefined || r.isError ? 'fail' : 'done')
@@ -336,7 +356,7 @@ export const register: Register = (on, options) => {
     const isMain = e.agentId === undefined
     const id = e.agentId
     if (id !== undefined)
-      await update($, activity, s => {
+      await alter($, s => {
         const loop = s.loops[id]
         if (!loop) return s
         const status = e.reason === 'answer' ? ('done' as const) : ('fail' as const)
@@ -364,7 +384,7 @@ export const register: Register = (on, options) => {
         }
       })
       if (before)
-        await update($, activity, a => {
+        await alter($, a => {
           const { [e.turnId]: _, ...carried } = a.carried ?? {}
           return { ...a, carried }
         })
@@ -374,7 +394,7 @@ export const register: Register = (on, options) => {
 
   if (placement === 'band')
     on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-      const a = await read($, activity)
+      const a = takeUp(await read($, activity))
       const s = await costNow($, a)
       if (e.props.hasSurvey || (s.usd === 0 && sum(s.tokens) === 0)) return next(e)
       const { Box, Text } = $.ui.resolve(e)
@@ -397,7 +417,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const a = tidy(await read($, activity))
+    const a = tidy(takeUp(await read($, activity)))
     const s = await costNow($, a)
     const k = s.tokens
     const pace = await paceOf($, s, a)
