@@ -39,6 +39,8 @@ const lessen = (a: Tokens, b: Tokens) => merge(a, b, (x, y) => Math.max(0, x - y
 const sum = (k: Tokens) => k.input + k.output + k.cacheRead + k.cacheWrite
 
 const MAIN = 'main'
+// What a turn row with no usage says in place of a model.
+const noUsage = { aborted: 'interrupted', error: 'error', refusal: 'refused', answer: '?' } as const
 const bump = (models: Record<string, ModelStat>, model: string, by: Partial<ModelStat>) => {
   const m = models[model] ?? { requests: 0, tools: 0, tokens: 0 }
   return {
@@ -375,7 +377,7 @@ export const register: Register = (on, options) => {
           tokens: add(s.tokens, rest),
           turns:
             (u && !before) || usd > 0 || sum(used) > 0
-              ? [...s.turns, { usd, model: u ? label(u.model) || '?' : 'interrupted', tokens: sum(used), agent }].slice(-50)
+              ? [...s.turns, { usd, model: u ? label(u.model) || '?' : noUsage[e.reason], tokens: sum(used), agent }].slice(-50)
               : s.turns,
         }
       })
@@ -439,13 +441,14 @@ export const register: Register = (on, options) => {
     // `named`: a row under no model says itself which one answered.
     const agentRow = (l: (typeof shown)[number], named = false) => {
       const ok = l.model ? asAsked(l.asked, l.model, l.resolved) : undefined
-      const status = l.status ?? 'done'
+      // No status: spawned, and its turn not yet started.
+      const status = l.status ?? 'starts'
       const asked = l.asked ? ` · asked ${short(l.asked)}${ok === undefined ? '' : ok ? ' ✓' : ' ✗'}` : ''
       const secs = status !== 'runs' && l.ms !== undefined ? ` · ${Math.round(l.ms / 1000)}s` : ''
       return (
         <Box flexDirection="column">
-          <Text {...ink[ok === false ? 'fail' : status]}>{fit(`  ${status} ${l.type}${asked}${named && l.model ? ` · ${short(l.model)}` : ''}${l.model ? '' : ' · no answer yet'}`)}</Text>
-          <Text {...ink.faint}>{fit(`       ${l.tokens === undefined ? (status === 'runs' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
+          <Text {...ink[ok === false ? 'fail' : (l.status ?? 'runs')]}>{fit(`  ${status} ${l.type}${asked}${named && l.model ? ` · ${short(l.model)}` : ''}${l.model ? '' : ' · no answer yet'}`)}</Text>
+          <Text {...ink.faint}>{fit(`       ${l.tokens === undefined ? (status === 'runs' || status === 'starts' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
         </Box>
       )
     }
