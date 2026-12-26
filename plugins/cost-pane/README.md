@@ -15,6 +15,24 @@ The pane opens when a session starts. Run `/cost-pane` to reopen it, or `/cost-p
 /plugin install cost-pane --marketplace netteNz/cc-plugins
 ```
 
+## Updating
+
+```text
+claude plugin update cost-pane@nettenz-plugins
+```
+
+Then run `/reload-plugins` in an open session, or restart it. To have updates fetched for you, open `/plugin`, go to Marketplaces, and turn on auto-update for `nettenz-plugins`: it is off by default for marketplaces like this one.
+
+## The model marks
+
+An agent row shows `asked <model>` when the Agent call named one:
+
+- `✓`: what answered is what was asked for, or, for a name that says no model family, what the spawn said it would run on.
+- `✗`: it is certainly not: another family (say an organization forcing one model on every agent), or another version of a model asked for by its full id.
+- no mark: nothing was asked for (or `inherit`), or nothing can tell.
+
+Provider prefixes such as `us.anthropic.` are left off names, and only the last part of an ARN is shown, so no account id appears. The pane lists six models and eight agents, and counts the rest.
+
 ## Settings
 
 In `/config`:
@@ -34,5 +52,6 @@ Claude Code chooses which side the pane docks on. A terminal pane cannot be part
 
 - Developed and tested on Claude Code 2.1.358. It is a hooks module (`hooks/register.tsx`), so Claude Code must be recent enough to support those.
 - It has no dependencies. It makes no network calls and writes no files of its own. Costs, token counts, and model and agent names are kept with the conversation in its transcript, so resuming a session brings them back.
+- A turn that reports no usage says why instead of naming a model: `interrupted`, `error` or `refused`. If Claude Code was killed mid-turn, the cost still waiting for a row gets its own `interrupted` row when you resume.
 - Subagent cost is included in the session total and in the main turn it ran under or after, but is not itemized, so agent rows under "Recent turns" show `(agent)` instead of a price.
 - An agent still running across `/clear` or `/resume` stays listed, and only what it uses afterward counts in the new conversation.
