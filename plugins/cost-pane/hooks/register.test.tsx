@@ -9,6 +9,7 @@ test('shows answered models, spawns against what was asked, and tool calls', asy
   on('clock.now', () => ({ value: 0 }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: 0 } } }) as any)
   let answered = 'claude-opus-5-5'
   let uses: string[] = []
   on('turn.step', async function* (_, e) {
@@ -57,6 +58,7 @@ test('a turn gets the cost that grew while it ran', async ($, on) => {
   on('turn.complete', () => ({ text: '' }))
   on('session.measure', (_, e) => ({ changed: [...e.changed] }))
   on('clock.now', () => ({ value: 0 }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: 0 } } }) as any)
   let total = 0
   for (const [i, c] of [1, 3].entries()) {
     await $.turn.start({ text: '', turnId: `t${i}` })
