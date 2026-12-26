@@ -485,3 +485,37 @@ test('what a killed process left mid-turn is closed off before the next turn', a
   expect(await text(ui, /^\$1\.000 .*m1/)).toBeDefined()
   await ui.unmount()
 })
+
+test('a tool call\'s note still queued at /clear does not show up after it', async ($, on) => {
+  const { ledger, clock } = engine(on)
+  let gate: Promise<void> | undefined
+  let open = () => {}
+  let finish = () => {}
+  const finished = new Promise<void>(r => (finish = r))
+  on('state.set', { plugin: 'cost-pane', key: 'activity' } as any, async (_: any, e: any, next: any) => {
+    const held = gate
+    gate = undefined
+    await held
+    return next(e)
+  })
+  const state = swappable(on)
+  on('tool.call', async () => {
+    await finished
+    return { result: {} } as any
+  })
+  await boot($)
+  gate = new Promise<void>(r => (open = r))
+  const running = $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'u' })
+  await clock.advance(1)
+  // The engine empties the state as soon as `session.end` has run.
+  const ending = end($, 'clear').then(() => state.swap())
+  await clock.advance(1)
+  open()
+  await ending
+  finish()
+  await running
+  ledger.usd = 0
+  const ui = await $.ui.mount(PANE as any)
+  expect(await text(ui, /^Tool calls/)).toBe('Tool calls 0')
+  await ui.unmount()
+})

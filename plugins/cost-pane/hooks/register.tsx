@@ -76,6 +76,27 @@ const takeUp = (a: ActivityState): ActivityState =>
 // Every write of the activity goes through here, and so meets the handover.
 const alter = ($: EngineInterface, fn: (a: ActivityState) => ActivityState) => update($, activity, a => fn(takeUp(a)))
 
+// Notes on tools and agents arrive many at once, each writing alone would miss
+// the others' and `update` gives up after 64 misses. Those made while a write is
+// under way go into the next, in order, through the first one's `$`.
+type Note = (a: ActivityState) => ActivityState
+let queued: Note[] = []
+let batch: Promise<void> | undefined // the write not yet begun, open to more
+let written: Promise<unknown> = Promise.resolve()
+const jot = ($: EngineInterface, note: Note) => {
+  queued.push(note)
+  if (batch) return batch
+  const mine = written.then(async () => {
+    const notes = queued
+    queued = []
+    batch = undefined
+    await alter($, a => notes.reduce((all, n) => n(all), a))
+  })
+  batch = mine
+  written = mine.catch(() => {})
+  return mine
+}
+
 // What was heard before the count began, folded into what the count starts from.
 const fold = (base: CostState, held: CostState = empty): CostState => {
   const counted = { ...base.counted }
@@ -106,6 +127,9 @@ const rested = (s: CostState): CostState => {
 let tail: Promise<unknown> = Promise.resolve()
 const inTurn = <T,>($: EngineInterface, job: () => Promise<T>) => {
   const run = tail.then(async () => {
+    // Notes made before this job land first: after `session.end` they would
+    // show in the next conversation.
+    await written
     await alter($, a => a)
     return job()
   })
@@ -258,7 +282,7 @@ export const register: Register = (on, options) => {
       })
     } else {
       const startedAt = await $.clock.now()
-      await alter($, s => ({
+      await jot($, s => ({
         ...s,
         loops: { ...s.loops, [id]: { ...(s.loops[id] ?? { type: 'agent' }), status: 'runs' as const, startedAt } },
       }))
@@ -293,7 +317,7 @@ export const register: Register = (on, options) => {
           models: bump(s.models, answered, { requests: 1, tokens: t, tools: made.size }),
         })),
       )
-      await alter($, s => {
+      await jot($, s => {
         const loop = s.loops[key] ?? { type: e.agentId ? 'agent' : MAIN }
         return {
           ...s,
@@ -313,7 +337,7 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     const id = r.agentId
     if (id !== undefined)
-      await alter($, s => ({
+      await jot($, s => ({
         ...s,
         // Keep a model already seen: the first request may beat this write.
         loops: {
@@ -333,7 +357,9 @@ export const register: Register = (on, options) => {
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id
     const tool = label(e.tool)
-    await alter($, s => {
+    // The tool does not wait for its note, and a note that fails only leaves the
+    // pane without it: the call's result is never touched.
+    const noted = jot($, s => {
       const loop = s.loops[e.agentId ?? MAIN]
       const model = loop?.model
       return {
@@ -344,17 +370,21 @@ export const register: Register = (on, options) => {
           { id, tool, loop: e.agentId ?? MAIN, model: model ?? '?', status: 'runs' as const },
         ].slice(-30),
       }
-    })
-    const settle = (status: 'done' | 'fail') =>
-      alter($, s => ({ ...s, calls: s.calls.map(c => (c.id === id ? { ...c, status } : c)) }))
+    }).catch(() => {})
+    // Notes are written in the order made: `done` never lands before `runs`.
+    const mark = async (status: 'done' | 'fail') => {
+      await jot($, s => ({ ...s, calls: s.calls.map(c => (c.id === id ? { ...c, status } : c)) })).catch(() => {})
+      await noted
+    }
+    let r
     try {
-      const r = await next(e)
-      await settle(r.deny !== undefined || r.isError ? 'fail' : 'done')
-      return r
+      r = await next(e)
     } catch (err) {
-      await settle('fail')
+      await mark('fail')
       throw err
     }
+    await mark(r.deny !== undefined || r.isError ? 'fail' : 'done')
+    return r
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -363,7 +393,7 @@ export const register: Register = (on, options) => {
     const isMain = e.agentId === undefined
     const id = e.agentId
     if (id !== undefined)
-      await alter($, s => {
+      await jot($, s => {
         const loop = s.loops[id]
         if (!loop) return s
         const status = e.reason === 'answer' ? ('done' as const) : ('fail' as const)
