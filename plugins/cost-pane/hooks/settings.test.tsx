@@ -122,10 +122,16 @@ describe('background', () => {
     expect(opened[0].backgroundColor).toBe('transparent')
   })
 
-  test('theme leaves the color to Claude Code', { options: { background: 'theme' } }, async ($, on) => {
+  test('default leaves the color to Claude Code', { options: { background: 'default' } }, async ($, on) => {
     const { opened } = engine(on)
     await boot($)
     expect(opened[0].backgroundColor).toBe(undefined)
+  })
+
+  test('a stored `theme`, the old name, falls back to clear', { options: { background: 'theme' } }, async ($, on) => {
+    const { opened } = engine(on)
+    await boot($)
+    expect(opened[0].backgroundColor).toBe('transparent')
   })
 
   test('solid paints, whatever the text contrast', { options: { background: 'solid', contrast: 'soft' } }, async ($, on) => {
