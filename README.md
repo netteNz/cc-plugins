@@ -24,6 +24,18 @@ claude plugin install cost-pane --marketplace netteNz/cc-plugins
 
 In the desktop app: **+** next to the prompt box → **Plugins** → **Add marketplace** with `netteNz/cc-plugins` → **Add plugin**.
 
+## Update
+
+Auto-update is off by default for marketplaces like this one. To turn it on, open `/plugin`, go to **Marketplaces**, select `nettenz-plugins` and enable auto-update.
+
+To update by hand, from a shell:
+
+```sh
+claude plugin update cost-pane@nettenz-plugins
+```
+
+Then run `/reload-plugins` in an open session, or restart it.
+
 ## Develop
 
 ```sh
