@@ -7,6 +7,10 @@ A docked Claude Code pane that updates live with:
 - the models that actually answered, compared with the model each subagent was asked to use (✓ / ✗)
 - model changes, recent tool calls and cost per recent turn
 
+![cost-pane in a terminal (left) and in the desktop app (right), listing session cost, tokens, models, subagents, tool calls and recent turns](assets/cost-pane.png)
+
+*Left: terminal. Right: desktop app.*
+
 The pane opens when a session starts. Run `/cost-pane` to reopen it, or `/cost-pane full` for the whole window (Escape leaves). In a narrow terminal it may wait until there is room to dock.
 
 ## Install
