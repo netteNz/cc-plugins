@@ -21,6 +21,8 @@ export type Loop = {
   asked?: string
   // What the spawn said it would run on.
   resolved?: string
+  // The model of the loop that spawned it, as of the spawn. Absent for a fork.
+  parent?: string
   model?: string
   task?: string
   status?: 'runs' | 'done' | 'fail'

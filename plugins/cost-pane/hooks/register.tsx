@@ -4,7 +4,7 @@ import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
 import { lookOf } from './look'
-import { asAsked, short } from './models'
+import { asAsked, routingOf, short, shouldBe } from './models'
 import { isAmount, label, repair, tidy } from './repair'
 
 const PANE = 'cost-pane'
@@ -57,9 +57,9 @@ const carryOn = (loops: Record<string, Loop>): Record<string, Loop> =>
   Object.fromEntries(
     Object.entries(loops)
       .filter(([id, l]) => id !== MAIN && l.status !== 'done' && l.status !== 'fail')
-      .map(([id, { type, asked, resolved, task, model, status, tokens }]) => [
+      .map(([id, { type, asked, resolved, parent, task, model, status, tokens }]) => [
         id,
-        { type, asked, resolved, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
+        { type, asked, resolved, parent, task, model, status, ...(tokens === undefined ? {} : { tokens: 0, tools: 0 }) },
       ]),
   )
 // What `session.end` leaves the next conversation. Claude Code empties the state
@@ -198,6 +198,8 @@ const costNow = async ($: EngineInterface, a: ActivityState) => {
 export const register: Register = (on, options) => {
   // Fixed for this activation: a change in /config reloads the module.
   const { placement, ink, seat } = lookOf(options)
+  // Off leaves the rules stored and reads none of them.
+  const routing = routingOf(options.checkRouting === false ? undefined : options.routingRules)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane', argumentHint: '[full]' })
@@ -347,6 +349,9 @@ export const register: Register = (on, options) => {
             type: label(e.subagentType) || 'agent',
             asked: e.model === undefined ? undefined : label(e.model),
             resolved: label(r.model) || undefined,
+            // A fork always inherits. A resumed agent keeps the parent it had:
+            // that one may have switched models since.
+            ...(e.resume ? {} : { parent: e.fork ? undefined : label(e.parentModel) || undefined }),
             task: label(e.description),
           },
         },
@@ -478,7 +483,7 @@ export const register: Register = (on, options) => {
     const changes = a.changes.filter(c => c.from).slice(-4).reverse()
     const calls = a.calls.slice(-5).reverse()
     // 13 fixed lines, then each new section's heading, rows (one if empty) and gap.
-    const counts = [otherModels.length, loose.length, moreAgents].filter(n => n > 0).length
+    const counts = [otherModels.length, loose.length, moreAgents, routing.unread.length].filter(n => n > 0).length
     const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + counts + Math.max(1, changes.length) + Math.max(1, calls.length)
     const room = Math.max(3, (e.viewport?.rows ?? 24) - used)
     const fit = fitTo(Math.max(10, e.props.bodyColumns))
@@ -489,10 +494,13 @@ export const register: Register = (on, options) => {
       // No status: spawned, and its turn not yet started.
       const status = l.status ?? 'starts'
       const asked = l.asked ? ` · asked ${short(l.asked)}${ok === undefined ? '' : ok ? ' ✓' : ' ✗'}` : ''
+      const should = shouldBe(routing, l.parent, l.asked, l.resolved)
+      // Ahead of `asked`, so a narrow pane cuts it last.
+      const note = should ? ` · should be ${should.join(' or ')}` : ''
       const secs = status !== 'runs' && l.ms !== undefined ? ` · ${Math.round(l.ms / 1000)}s` : ''
       return (
         <Box flexDirection="column">
-          <Text {...ink[ok === false ? 'fail' : (l.status ?? 'runs')]}>{fit(`  ${status} ${l.type}${asked}${named && l.model ? ` · ${short(l.model)}` : ''}${l.model ? '' : ' · no answer yet'}`)}</Text>
+          <Text {...ink[ok === false ? 'fail' : (l.status ?? 'runs')]}>{fit(`  ${status} ${l.type}${note}${asked}${named && l.model ? ` · ${short(l.model)}` : ''}${l.model ? '' : ' · no answer yet'}`)}</Text>
           <Text {...ink.faint}>{fit(`       ${l.tokens === undefined ? (status === 'runs' || status === 'starts' ? 'starting' : 'not recorded') : `${l.tools ?? 0} tools · ${num(l.tokens)} tok`}${secs}${l.task ? ` · ${l.task}` : ''}`)}</Text>
         </Box>
       )
@@ -525,6 +533,9 @@ export const register: Register = (on, options) => {
         {loose.length > 0 && <Text {...ink.faint}>Other agents</Text>}
         {loose.map(l => agentRow(l, true))}
         {moreAgents > 0 && <Text {...ink.faint}>{more(moreAgents, 'agent')}</Text>}
+        {routing.unread.length > 0 && (
+          <Text {...ink.faint}>{fit(`Can't read routing rule${routing.unread.length === 1 ? '' : 's'}: ${routing.unread.join(', ')}`)}</Text>
+        )}
         <Text> </Text>
         <Text {...ink.heading}>Model changes</Text>
         {changes.length === 0 && <Text {...ink.faint}>None yet.</Text>}

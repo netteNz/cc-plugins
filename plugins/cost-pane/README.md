@@ -37,6 +37,21 @@ An agent row shows `asked <model>` when the Agent call named one:
 
 Provider prefixes such as `us.anthropic.` are left off names, and only the last part of an ARN is shown, so no account id appears. The pane lists six models and eight agents, and counts the rest.
 
+## The routing note
+
+With routing rules filled in under `/config`, an agent row that breaks one says what it should have been:
+
+```text
+done Explore · should be sonnet · asked opus ✓
+```
+
+A rule is `parent=subagent`, both a model family: `opus`, `sonnet`, `haiku` or `fable`. Separate rules with commas, and alternatives with `|`: `opus=sonnet, fable=opus|sonnet`. A family with no rule is not checked. An entry that cannot be read is left out and listed in the pane; the others still apply.
+
+- The parent is the agent's direct parent, so a nested agent is judged by the agent that spawned it, not by the main session.
+- What is judged is the model the Agent call asked for, or, where that names no family, what the spawn said it would run on. What answered is the business of `✓` and `✗`.
+- Forks are skipped: they always inherit. A resumed agent keeps the parent it was first spawned by.
+- It only reports. No model is changed and no spawn is denied, and you may well have named the model yourself.
+
 ## Settings
 
 In `/config`:
@@ -47,6 +62,8 @@ In `/config`:
 | Text contrast | `soft`: greys only. `normal`: colored accents. `high`: full-strength text. All three follow your theme | `high` |
 | Pane background | `clear`: no fill. `default`: Claude Code's own pane color. `solid`: a painted block. The pane only, never the band | `clear` |
 | Side pane width | The docked side pane only, never the band. Columns, 24 to 200; a number outside that is brought into range. A width you dragged by hand wins | Claude Code decides |
+| Check subagent routing | Notes an agent row that breaks a routing rule. Off keeps your rules | on |
+| Routing rules | Such as `opus=sonnet, fable=opus\|sonnet`. See [The routing note](#the-routing-note) | empty |
 
 Write the width in `settings.json` as a number: `40`, not `"40"`. Claude Code refuses text there, and then none of the plugin loads.
 

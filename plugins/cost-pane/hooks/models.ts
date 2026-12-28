@@ -1,4 +1,5 @@
 // Model names as the API, the providers and an Agent call spell them.
+import { label } from './repair'
 
 // Bedrock's `us.anthropic.` and the like.
 const PROVIDER = /^(?:[a-z-]+\.)?anthropic\./
@@ -20,6 +21,39 @@ const bare = (m: string) =>
     .replace(/(?:-v\d+:\d+|-v1)$/, '')
     .replace(/@.*$/, '')
     .replace(/-(?:\d{8}|latest)$/, '')
+
+const familyOf = (m: string | undefined) => (m ? FAMILY.exec(bare(m))?.[1] : undefined)
+
+// `opus=sonnet`, `fable=opus|sonnet`: a parent's family, then those its subagents may be.
+const ONE = '(?:opus|sonnet|haiku|fable)'
+const RULE = new RegExp(`^(${ONE})\\s*=\\s*(${ONE}(?:\\s*\\|\\s*${ONE})*)$`)
+export type Routing = { allowed: Record<string, string[]>; unread: string[] }
+
+// An entry that does not fit is left out whole, and kept to be shown.
+export const routingOf = (value: unknown): Routing => {
+  const routing: Routing = { allowed: {}, unread: [] }
+  for (const entry of typeof value === 'string' ? value.split(/[,\n]/).map(e => e.trim()) : []) {
+    const [, parent, names] = RULE.exec(entry.toLowerCase()) ?? []
+    if (parent && names) {
+      routing.allowed[parent] = [...new Set([...(routing.allowed[parent] ?? []), ...names.split('|').map(n => n.trim())])]
+    } else if (label(entry)) routing.unread.push(label(entry))
+  }
+  return routing
+}
+
+// The families a subagent should have been, where the choice breaks its parent's
+// rule. What answered plays no part: a model forced on the agent is what ✗ is for.
+export const shouldBe = (
+  { allowed }: Routing,
+  parent: string | undefined,
+  asked: string | undefined,
+  resolved: string | undefined,
+) => {
+  const rule = allowed[familyOf(parent) ?? '']
+  // `inherit` and `opusplan` name no family: what the spawn resolved to stands.
+  const chosen = familyOf(asked) ?? familyOf(resolved)
+  return rule && chosen && !rule.includes(chosen) ? rule : undefined
+}
 
 // Whether what answered is what the Agent call asked for. `false` only where a
 // mismatch is certain; undefined where nothing was asked or nothing can tell.
