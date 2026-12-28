@@ -1,6 +1,6 @@
 // The kept value comes back from a transcript anyone may have edited, or from an
 // earlier version of this plugin: nothing in it is taken on trust.
-import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
+import type { ActivityState, Count, CostState, Loop, ModelStat, Tokens } from '../types'
 
 const TURNS = 50
 const LONGEST = 200
@@ -19,7 +19,13 @@ export const label = (x: unknown) =>
 export const isAmount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
 const num = (n: unknown) => (isAmount(n) ? n : 0)
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
-const object = (x: unknown): Record<string, unknown> => (isObject(x) ? x : {})
+export const object = (x: unknown): Record<string, unknown> => (isObject(x) ? x : {})
+const isWhole = (n: unknown): n is number => isAmount(n) && Number.isInteger(n)
+// A tally that cannot be is dropped whole, never mended into one that looks real.
+export const countOf = (x: unknown): Count | undefined => {
+  const { matched, total } = object(x)
+  return isWhole(matched) && isWhole(total) && matched <= total ? { matched, total } : undefined
+}
 const tokens = (x: unknown): Tokens => {
   const k = object(x)
   return { input: num(k.input), output: num(k.output), cacheRead: num(k.cacheRead), cacheWrite: num(k.cacheWrite) }
@@ -39,6 +45,7 @@ const stats = (x: unknown) => {
 
 export const repair = (value: unknown): CostState => {
   const s = object(value)
+  const routing = countOf(s.routing)
   return {
     usd: num(s.usd),
     tokens: tokens(s.tokens),
@@ -52,6 +59,7 @@ export const repair = (value: unknown): CostState => {
     counted: Object.fromEntries(Object.entries(object(s.counted)).map(([turn, k]) => [turn, tokens(k)])),
     ...(typeof s.isRunning === 'boolean' ? { isRunning: s.isRunning } : {}),
     ...(s.pending === undefined ? {} : { pending: num(s.pending) }),
+    ...(routing ? { routing } : {}),
   }
 }
 

@@ -1,11 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 
-import type { ActivityState, CostState, Loop, ModelStat, Tokens } from '../types'
+import type { ActivityState, Count, CostState, Loop, ModelStat, Tokens } from '../types'
 import { landing } from './kept'
 import { lookOf } from './look'
-import { asAsked, routingOf, short, shouldBe } from './models'
+import { asAsked, judge, routingOf, short, shouldBe } from './models'
 import { isAmount, label, repair, tidy } from './repair'
+import { addCount, bucketOf, keyOf, tallyFrom, tallyRows } from './tally'
+import type { Bucket } from './tally'
 
 const PANE = 'cost-pane'
 const TITLE = 'Session cost'
@@ -109,6 +111,7 @@ const fold = (base: CostState, held: CostState = empty): CostState => {
     models: Object.entries(held.models).reduce((all, [model, stat]) => bump(all, model, stat), base.models),
     ...(held.isRunning === undefined ? {} : { isRunning: held.isRunning }),
     pending: (base.pending ?? 0) + (held.pending ?? 0),
+    ...(held.routing ? { routing: addCount(base.routing, held.routing) } : {}),
   }
 }
 
@@ -165,6 +168,54 @@ const record = async ($: EngineInterface, change: (s: CostState) => CostState) =
   if ((await read($, activity)).since) await keep($, change)
   else await alter($, a => ({ ...a, held: change(a.held ?? empty) }))
 }
+
+// The context the main loop's pick is made in.
+const contextNow = async ($: EngineInterface): Promise<Bucket> => {
+  try {
+    return bucketOf((await $.session.usage()).context.tokens)
+  } catch {
+    return 'unknown'
+  }
+}
+
+// Other sessions write the same key: a write that lost the race reads again.
+const TRIES = 16
+const addToStore = async ($: EngineInterface, key: string, bucket: Bucket, one: Count) => {
+  for (let i = 0; i < TRIES; i++) {
+    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const tally = tallyFrom(value)
+    const { isSet } = await $.store.set(key, { ...tally, [bucket]: addCount(tally[bucket], one) }, { ifVersion: version })
+    if (isSet) return
+  }
+}
+// One after the other within this process, and apart from `tail`: a store that
+// hangs holds up no other work.
+let stored: Promise<unknown> = Promise.resolve()
+const tallyUp = async ($: EngineInterface, key: string, bucket: Bucket, isMatch: boolean) => {
+  const one = { matched: isMatch ? 1 : 0, total: 1 }
+  // Not waited for: a spawn never waits on the store. A store read subscribes no
+  // drawing, so the write is noted in the state to redraw the pane.
+  stored = stored
+    .then(async () => {
+      await addToStore($, key, bucket, one)
+      await jot($, a => ({ ...a, tallied: (a.tallied ?? 0) + 1 }))
+    })
+    .catch(() => {})
+  await inTurn($, () => record($, s => ({ ...s, routing: addCount(s.routing, one) }))).catch(() => {})
+}
+
+// Undefined when the store cannot be read, or does not answer in time: the
+// drawing does not wait on it for good.
+const PATIENCE = 1000
+const allSessions = async ($: EngineInterface, key: string, signal: AbortSignal) => {
+  try {
+    const late = $.clock.sleep(PATIENCE, { signal }).then(() => Promise.reject(new Error('store is late')))
+    return tallyFrom(await Promise.race([$.store.get(key), late]))
+  } catch {
+    return undefined
+  }
+}
+
 const MAX_LOOPS = 60
 // Drops the oldest finished agents; main and running ones always stay.
 const prune = (loops: Record<string, Loop>) => {
@@ -200,6 +251,8 @@ export const register: Register = (on, options) => {
   const { placement, ink, seat } = lookOf(options)
   // Off leaves the rules stored and reads none of them.
   const routing = routingOf(options.checkRouting === false ? undefined : options.routingRules)
+  // The store key of the rules' tally; undefined when nothing is to be tallied.
+  const tallyKey = options.tallyRouting === true && Object.keys(routing.allowed).length > 0 ? keyOf(routing.allowed) : undefined
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'cost-pane', description: 'Show the session cost pane', argumentHint: '[full]' })
@@ -336,8 +389,15 @@ export const register: Register = (on, options) => {
   })
 
   on('agent.spawn', async ($, e, next) => {
+    // Only the main loop's own picks are tallied: a fork or resume makes none.
+    const isPick = tallyKey !== undefined && e.parentAgentId === undefined && !e.fork && !e.resume && !e.workflow
+    // Read before the spawn: the context the pick was made in.
+    const bucket = isPick ? await contextNow($) : undefined
     const r = await next(e)
     const id = r.agentId
+    const asked = e.model === undefined ? undefined : label(e.model)
+    const resolved = label(r.model) || undefined
+    const parent = label(e.parentModel) || undefined
     if (id !== undefined)
       await jot($, s => ({
         ...s,
@@ -347,15 +407,19 @@ export const register: Register = (on, options) => {
           [id]: {
             ...s.loops[id],
             type: label(e.subagentType) || 'agent',
-            asked: e.model === undefined ? undefined : label(e.model),
-            resolved: label(r.model) || undefined,
+            asked,
+            resolved,
             // A fork always inherits. A resumed agent keeps the parent it had:
             // that one may have switched models since.
-            ...(e.resume ? {} : { parent: e.fork ? undefined : label(e.parentModel) || undefined }),
+            ...(e.resume ? {} : { parent: e.fork ? undefined : parent }),
             task: label(e.description),
           },
         },
       }))
+    if (tallyKey !== undefined && bucket !== undefined && id !== undefined && r.deny === undefined) {
+      const verdict = judge(routing, parent, asked, resolved)
+      if (verdict) await tallyUp($, tallyKey, bucket, verdict.isMatch)
+    }
     return r
   })
 
@@ -463,7 +527,7 @@ export const register: Register = (on, options) => {
       )
     })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     const { Box, Text } = $.ui.resolve(e)
     const a = tidy(takeUp(await read($, activity)))
     const s = await costNow($, a)
@@ -482,9 +546,11 @@ export const register: Register = (on, options) => {
     // A subagent's first model is on its own row: only real switches here.
     const changes = a.changes.filter(c => c.from).slice(-4).reverse()
     const calls = a.calls.slice(-5).reverse()
+    const tally = tallyKey === undefined ? undefined : tallyRows(s.routing, await allSessions($, tallyKey, next.signal))
     // 13 fixed lines, then each new section's heading, rows (one if empty) and gap.
     const counts = [otherModels.length, loose.length, moreAgents, routing.unread.length].filter(n => n > 0).length
-    const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + counts + Math.max(1, changes.length) + Math.max(1, calls.length)
+    const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + counts + Math.max(1, changes.length) + Math.max(1, calls.length) +
+      (tally ? 2 + Math.max(1, tally.length) : 0)
     const room = Math.max(3, (e.viewport?.rows ?? 24) - used)
     const fit = fitTo(Math.max(10, e.props.bodyColumns))
     const more = (n: number, what: string) => `+${n} more ${what}${n === 1 ? '' : 's'}`
@@ -536,6 +602,10 @@ export const register: Register = (on, options) => {
         {routing.unread.length > 0 && (
           <Text {...ink.faint}>{fit(`Can't read routing rule${routing.unread.length === 1 ? '' : 's'}: ${routing.unread.join(', ')}`)}</Text>
         )}
+        {tally && <Text> </Text>}
+        {tally && <Text {...ink.heading}>Routing matched</Text>}
+        {tally?.length === 0 && <Text {...ink.faint}>  None yet.</Text>}
+        {tally?.map(t => <Text {...ink.body}>{fit(t)}</Text>)}
         <Text> </Text>
         <Text {...ink.heading}>Model changes</Text>
         {changes.length === 0 && <Text {...ink.faint}>None yet.</Text>}
