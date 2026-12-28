@@ -33,8 +33,21 @@ export const tallyFrom = (value: unknown): Tally => {
   return tally
 }
 
+const LEAD = '  by context     '
+// As many buckets to a row as fit in `width`, one at least: cut short, the row
+// would lose the fullest contexts first, which are what the tally is for.
+const contextRows = (parts: string[], width: number) => {
+  const rows: string[] = []
+  for (const part of parts) {
+    const longer = `${rows.at(-1)} · ${part}`
+    if (rows.length > 0 && longer.length <= width) rows[rows.length - 1] = longer
+    else rows.push(`${rows.length === 0 ? LEAD : ' '.repeat(LEAD.length)}${part}`)
+  }
+  return rows
+}
+
 // The section's rows; `all` is absent when the store could not be read.
-export const tallyRows = (here: Count | undefined, all: Tally | undefined) => {
+export const tallyRows = (here: Count | undefined, all: Tally | undefined, width: number) => {
   const counted = BUCKETS.flatMap(bucket => {
     const count = all?.[bucket]
     return count?.total ? [{ bucket, ...count }] : []
@@ -45,6 +58,5 @@ export const tallyRows = (here: Count | undefined, all: Tally | undefined) => {
   const { matched, total } = counted.reduce(addCount, { matched: 0, total: 0 })
   // Rounded down: 100% means every one.
   rows.push(`  all sessions   ${matched} of ${total} (${Math.floor((matched * 100) / total)}%)`)
-  rows.push(`  by context     ${counted.map(c => `${c.bucket} ${c.matched}/${c.total}`).join(' · ')}`)
-  return rows
+  return [...rows, ...contextRows(counted.map(c => `${c.bucket} ${c.matched}/${c.total}`), width)]
 }

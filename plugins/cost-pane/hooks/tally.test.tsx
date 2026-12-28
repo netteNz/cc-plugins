@@ -72,8 +72,9 @@ let ids = 0
 // An opus parent asking for `model`: `sonnet` matches, `opus` misses.
 const spawn = ($: any, model?: string, extra: object = {}) =>
   $.agent.spawn({ tool_use_id: `g${ids++}`, prompt: 'p', description: 'd', subagentType: 'Explore', model, parentModel: OPUS, ...extra } as any)
-const draw = async ($: any, rows?: number): Promise<string[]> => {
-  const ui = await $.ui.mount((rows ? { ...PANE, viewport: { rows, columns: 200 } } : PANE) as any)
+const draw = async ($: any, rows?: number, bodyColumns = 100): Promise<string[]> => {
+  const pane = { ...PANE, props: { ...PANE.props, bodyColumns } }
+  const ui = await $.ui.mount((rows ? { ...pane, viewport: { rows, columns: 200 } } : pane) as any)
   const all = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
   await ui.unmount()
   return all
@@ -153,6 +154,29 @@ describe('not counted', () => {
       expect(at.storeCalls).toBe(0)
       expect(await shown($)).toEqual(['  None yet.'])
     })
+})
+
+test('a narrow pane carries the context counts over, and cuts none', on_(), async ($, on) => {
+  engine(on, {
+    [KEY]: {
+      '<50k': { matched: 20, total: 21 }, '50-100k': { matched: 12, total: 14 },
+      '100-200k': { matched: 6, total: 8 }, '200k+': { matched: 3, total: 5 },
+    },
+  })
+  await boot($)
+  const rows = async (columns: number) => section(await draw($, undefined, columns))?.slice(2)
+  const whole = '  by context     <50k 20/21 · 50-100k 12/14 · 100-200k 6/8 · 200k+ 3/5'
+  expect(await rows(whole.length)).toEqual([whole])
+  expect(await rows(whole.length - 1)).toEqual([
+    '  by context     <50k 20/21 · 50-100k 12/14 · 100-200k 6/8',
+    '                 200k+ 3/5',
+  ])
+  expect(await rows(34)).toEqual([
+    '  by context     <50k 20/21',
+    '                 50-100k 12/14',
+    '                 100-200k 6/8',
+    '                 200k+ 3/5',
+  ])
 })
 
 test('each bucket takes its lower edge', on_(), async ($, on) => {

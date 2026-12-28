@@ -389,8 +389,9 @@ export const register: Register = (on, options) => {
   })
 
   on('agent.spawn', async ($, e, next) => {
-    // Only the main loop's own picks are tallied: a fork or resume makes none.
-    const isPick = tallyKey !== undefined && e.parentAgentId === undefined && !e.fork && !e.resume && !e.workflow
+    // Only the main loop's own picks are tallied: a fork or resume makes none, and
+    // a spawn another plugin makes counts as main's but is no pick of its model.
+    const isPick = tallyKey !== undefined && next.origin.plugin === 'engine' && e.parentAgentId === undefined && !e.fork && !e.resume && !e.workflow
     // Read before the spawn: the context the pick was made in.
     const bucket = isPick ? await contextNow($) : undefined
     const r = await next(e)
@@ -546,13 +547,14 @@ export const register: Register = (on, options) => {
     // A subagent's first model is on its own row: only real switches here.
     const changes = a.changes.filter(c => c.from).slice(-4).reverse()
     const calls = a.calls.slice(-5).reverse()
-    const tally = tallyKey === undefined ? undefined : tallyRows(s.routing, await allSessions($, tallyKey, next.signal))
+    const width = Math.max(10, e.props.bodyColumns)
+    const tally = tallyKey === undefined ? undefined : tallyRows(s.routing, await allSessions($, tallyKey, next.signal), width)
     // 13 fixed lines, then each new section's heading, rows (one if empty) and gap.
     const counts = [otherModels.length, loose.length, moreAgents, routing.unread.length].filter(n => n > 0).length
     const used = 13 + 6 + Math.max(1, models.length) + 2 * shown.length + counts + Math.max(1, changes.length) + Math.max(1, calls.length) +
       (tally ? 2 + Math.max(1, tally.length) : 0)
     const room = Math.max(3, (e.viewport?.rows ?? 24) - used)
-    const fit = fitTo(Math.max(10, e.props.bodyColumns))
+    const fit = fitTo(width)
     const more = (n: number, what: string) => `+${n} more ${what}${n === 1 ? '' : 's'}`
     // `named`: a row under no model says itself which one answered.
     const agentRow = (l: (typeof shown)[number], named = false) => {

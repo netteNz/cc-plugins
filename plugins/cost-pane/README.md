@@ -66,7 +66,7 @@ Routing matched
 It needs the routing check on and at least one rule that can be read.
 
 - A spawn is counted once, when it starts, and judged the same way as the routing note. The context is the input the response that made the pick was answered over; `unknown` is a spawn for which Claude Code gave no figure.
-- Not counted, neither as matched nor as missed: nested agents, forks, resumed agents, workflow agents, denied spawns, a parent with no rule, and a pick that names no model family.
+- Not counted, neither as matched nor as missed: nested agents, forks, resumed agents, workflow agents, agents another plugin starts, denied spawns, a parent with no rule, and a pick that names no model family.
 - A model you named yourself counts like any other: "matched" says nothing about who chose.
 - It shows a pattern, not a cause: long conversations may also hold different work.
 - "this session" is kept with the conversation and starts over on `/clear`. "all sessions" is kept apart for each set of rules, however they are spelled or ordered.
