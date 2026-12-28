@@ -1,6 +1,6 @@
 {
   "name": "cost-pane",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Docked pane showing live session cost, tokens, answering models, subagents and tool calls",
   "author": { "name": "netteNz", "url": "https://github.com/netteNz" },
   "repository": "https://github.com/netteNz/cc-plugins",
@@ -55,6 +55,12 @@
       "type": "string",
       "title": "Routing rules",
       "description": "Parent=subagent families, comma-separated: opus=sonnet, fable=opus|sonnet. Names: opus, sonnet, haiku, fable"
+    },
+    "tallyRouting": {
+      "type": "boolean",
+      "title": "Tally subagent routing",
+      "description": "Count matches with the routing rules. Needs the check on and rules filled in. Saves counts across sessions",
+      "default": false
     }
   }
 }

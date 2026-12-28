@@ -41,9 +41,9 @@ export const routingOf = (value: unknown): Routing => {
   return routing
 }
 
-// The families a subagent should have been, where the choice breaks its parent's
-// rule. What answered plays no part: a model forced on the agent is what ✗ is for.
-export const shouldBe = (
+// The parent's rule and whether the choice keeps it; undefined where nothing can
+// tell. What answered plays no part: a model forced on the agent is what ✗ is for.
+export const judge = (
   { allowed }: Routing,
   parent: string | undefined,
   asked: string | undefined,
@@ -52,7 +52,13 @@ export const shouldBe = (
   const rule = allowed[familyOf(parent) ?? '']
   // `inherit` and `opusplan` name no family: what the spawn resolved to stands.
   const chosen = familyOf(asked) ?? familyOf(resolved)
-  return rule && chosen && !rule.includes(chosen) ? rule : undefined
+  return rule && chosen ? { rule, isMatch: rule.includes(chosen) } : undefined
+}
+
+// The families a subagent should have been, where the choice breaks the rule.
+export const shouldBe = (...args: Parameters<typeof judge>) => {
+  const verdict = judge(...args)
+  return verdict && !verdict.isMatch ? verdict.rule : undefined
 }
 
 // Whether what answered is what the Agent call asked for. `false` only where a
