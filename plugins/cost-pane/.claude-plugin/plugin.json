@@ -1,6 +1,6 @@
 {
   "name": "cost-pane",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Docked pane showing live session cost, tokens, answering models, subagents and tool calls",
   "author": { "name": "netteNz", "url": "https://github.com/netteNz" },
   "repository": "https://github.com/netteNz/cc-plugins",
@@ -44,6 +44,17 @@
       "type": "number",
       "title": "Side pane width",
       "description": "Columns, 24 to 200, of the docked side pane only, never the band. Empty or 0: Claude Code decides. A width you dragged by hand wins"
+    },
+    "checkRouting": {
+      "type": "boolean",
+      "title": "Check subagent routing",
+      "description": "Note a subagent whose model breaks your routing rules. Reports only. Off keeps the rules",
+      "default": true
+    },
+    "routingRules": {
+      "type": "string",
+      "title": "Routing rules",
+      "description": "Parent=subagent families, comma-separated: opus=sonnet, fable=opus|sonnet. Names: opus, sonnet, haiku, fable"
     }
   }
 }
